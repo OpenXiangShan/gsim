@@ -81,6 +81,16 @@ def main():
     assert bus_flips == {"bus__DOT__a": False, "bus__DOT__b": True,
                          "bus__DOT__nested__DOT__c": False, "bus__DOT__nested__DOT__d": True}
     for graph in graphs:
+        live_entities = [node for node in graph["nodes"] + graph["memories"]
+                         if node.get("status") != "DEAD_NODE"]
+        assert len({node["name"] for node in live_entities}) == len(live_entities), "duplicate live Node name"
+        assert all(node["nodePath"] and all(node["nodePath"]) for node in live_entities)
+        assert len({tuple(node["nodePath"]) for node in live_entities}) == len(live_entities), \
+            "duplicate live public Node path"
+        for node in live_entities:
+            if node["id"] in initial_entities:
+                assert node["name"] == initial_entities[node["id"]]["name"], \
+                    ("original Node renamed", node["id"], initial_entities[node["id"]]["name"], node["name"])
         nodes = {node["id"]: node for node in graph["nodes"]}
         generated = [node for node in nodes.values() if "sourceKind" in node]
         conditions = [node for node in generated if node["sourceKind"] == "when-condition"]
@@ -110,7 +120,7 @@ def main():
             assert source["regDestinationId"] == destination["regDestinationId"] == destination["id"]
     live_nodes = {node["id"]: node for node in graphs[1]["nodes"]}
     original = next(node for node in initial_nodes.values() if node["name"] == "bundle__DOT__a_0")
-    assert live_nodes[original["id"]]["name"] == "bundle__DOT__a_0_0"
+    assert live_nodes[original["id"]]["name"] == original["name"]
     assert live_nodes[original["id"]]["semantic"]["path"] == ["bundle", "a_0"]
     assert original["id"] in by_name["bundle"]["memberIds"]
     split = json.loads((args.work / "split-array-map.json").read_text())
@@ -123,7 +133,8 @@ def main():
                       "source_scopes": len(scopes), "generated_conditions": len(conditions),
                       "address_register_nodes": len(addresses),
                       "depth_one_memory_replacements": len(replacements),
-                      "split_register_members": len(rows), "renamed_source_id_preserved": True}))
+                      "split_register_members": len(rows), "original_node_names_preserved": True,
+                      "live_names_and_public_paths_unique": True}))
 
 
 if __name__ == "__main__":

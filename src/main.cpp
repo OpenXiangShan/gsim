@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "graph.h"
+#include "SemanticNodeExchange.h"
 
 #include <sstream>
 #include <getopt.h>
@@ -73,6 +74,23 @@ static inline bool shouldStopAfterStage(const std::string& name) {
 }
 
 static inline bool handleStageBoundary(graph* g, const std::string& name, int& dumpIdx) {
+  static std::unique_ptr<SemanticNodeExchange> semanticExchange;
+  if (name == "Init" && !globalConfig.SemanticNodeExchangePath.empty()) {
+    const bool initSnapshot = globalConfig.SemanticNodeExchangeMode == "snapshot" &&
+                              globalConfig.SemanticNodeExchangeStage == "Init";
+    Assert(globalConfig.StopAfterStage != "Init" || initSnapshot,
+           "SemanticNode exchange requires SplitArray; select snapshot stage Init to stop at Init");
+    semanticExchange = std::make_unique<SemanticNodeExchange>(*g, globalConfig.SemanticNodeExchangePath,
+        globalConfig.SemanticNodeExchangeMode, globalConfig.NodeEvolutionInputSha256);
+    if (initSnapshot) semanticExchange->finishSnapshot("Init");
+    else if (globalConfig.SemanticNodeExchangeMode == "trace")
+      g->semanticNodeExchange = semanticExchange.get();
+  }
+  if (name == "SplitArray" && semanticExchange &&
+      !(globalConfig.SemanticNodeExchangeMode == "snapshot" && globalConfig.SemanticNodeExchangeStage == "Init")) {
+    if (globalConfig.SemanticNodeExchangeMode == "snapshot") semanticExchange->finishSnapshot("SplitArray");
+    else semanticExchange->finishSplitArray();
+  }
   if (globalConfig.EnableDumpGraph && shouldDumpStage(name)) g->dump(std::to_string(dumpIdx ++) + name);
   return shouldStopAfterStage(name);
 }
@@ -134,6 +152,9 @@ static void printUsage(const char* ProgName) {
             << "      --dump-split-array-map=PATH Dump original array Nodes to their split members.\n"
             << "      --trace-node-evolution=PATH Trace native splitArray decisions and source geometry as JSONL.\n"
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
+            << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
+            << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
+            << "      --semantic-node-exchange-stage=STAGE Snapshot stage: Init or SplitArray (default).\n"
             << "      --dump-expressions=KINDS     Write faithful expression JSONL sidecars for source kinds.\n"
             << "      --dump-expression-ids=PATH  Add newline-separated physical seed IDs.\n"
             << "      --dump-expression-closure=MODE  none, combinational (default), source-cuts, or transitive.\n"
@@ -175,6 +196,9 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_DUMP_EXPRESSION_IDS,
     OPT_DUMP_EXPRESSION_CLOSURE,
     OPT_DUMP_EXPRESSION_MAX_NODES,
+    OPT_SEMANTIC_NODE_EXCHANGE,
+    OPT_SEMANTIC_NODE_EXCHANGE_MODE,
+    OPT_SEMANTIC_NODE_EXCHANGE_STAGE,
   };
 
   const struct option Table[] = {
@@ -203,6 +227,9 @@ static char* parseCommandLine(int argc, char** argv) {
       {"dump-expression-ids", required_argument, nullptr, 0},
       {"dump-expression-closure", required_argument, nullptr, 0},
       {"dump-expression-max-nodes", required_argument, nullptr, 0},
+      {"semantic-node-exchange", required_argument, nullptr, 0},
+      {"semantic-node-exchange-mode", required_argument, nullptr, 0},
+      {"semantic-node-exchange-stage", required_argument, nullptr, 0},
       {nullptr, no_argument, nullptr, 0},
   };
 
@@ -317,6 +344,20 @@ static char* parseCommandLine(int argc, char** argv) {
                   globalConfig.ExpressionMaxNodes = limit;
                   break;
                 }
+                case OPT_SEMANTIC_NODE_EXCHANGE:
+                  Assert(optarg[0] != '\0', "SemanticNode exchange directory must not be empty");
+                  globalConfig.SemanticNodeExchangePath = optarg;
+                  break;
+                case OPT_SEMANTIC_NODE_EXCHANGE_MODE:
+                  globalConfig.SemanticNodeExchangeMode = optarg;
+                  Assert(globalConfig.SemanticNodeExchangeMode == "trace" ||
+                         globalConfig.SemanticNodeExchangeMode == "snapshot", "Invalid SemanticNode exchange mode %s", optarg);
+                  break;
+                case OPT_SEMANTIC_NODE_EXCHANGE_STAGE:
+                  globalConfig.SemanticNodeExchangeStage = optarg;
+                  Assert(globalConfig.SemanticNodeExchangeStage == "Init" ||
+                         globalConfig.SemanticNodeExchangeStage == "SplitArray", "Invalid SemanticNode exchange stage %s", optarg);
+                  break;
                 default: printUsage(argv[0]); std::cout.flush(); fflush(nullptr); _exit(EXIT_SUCCESS);
               }
               break;

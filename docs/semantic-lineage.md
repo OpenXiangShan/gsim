@@ -55,6 +55,30 @@ including singleton axes already removed from the executable representation.
 These paths distinguish aggregate and scope objects from executable leaf nodes.
 The empty top scope has path `[]`.
 
+F29 additionally exports top-level `nodePath` for each actual Node in both
+ordinary and expression-sidecar inventories. This is the current object's
+identity, distinct from the immutable `semantic.path` origin. Init derives it
+from AST tokens and explicit endpoint roles: register next appends `$NEXT`,
+memory storage inserts `$storage` after the declaration, and a generated memory
+address register adds its own `$address` endpoint (plus `$NEXT` for next state).
+Address-pipeline stage correspondence between engines remains a separate check.
+
+At the split site, known member coordinates append their native suffix to the
+leaf token: `state` becomes `state_0`, and `state$NEXT` becomes `state$NEXT_0`.
+At a name collision, the existing Node keeps its name and current identity.
+The newly created member appends `_0` until its name is free, then immediately
+registers the name so later members also avoid it. Its current identity uses
+the same coordinate and collision suffix. Thus the original source field
+`["bundle","data_0"]` keeps current `nodePath` `["bundle","data_0"]`,
+while the array member from source `["bundle","data"]` at coordinate `[0]`
+uses `["bundle","data_0_0"]`. If `r_3` and `r_3_0` already exist, a new
+member from `r[3]` uses `r_3_0_0`. Different array parents whose coordinates
+produce the same preferred name also receive distinct names.
+These identities are maintained by the producer when creating the objects.
+Consumers do not parse final display names or projection suffixes.
+Only changed Nodes allocate a compact identity suffix; unchanged Nodes do not
+store another copy of their complete path. `Node::dup` preserves this state.
+
 This is a source correspondence contract. Matching metadata does not certify
 expression equivalence, state update/event behavior, or four-state semantics.
 In particular, clock optimization keeps the source identity even when it changes
@@ -62,7 +86,9 @@ an executable node's status or removes its active reset expression.
 
 `make test-semantic-lineage` verifies structured paths, interleaved bundle/vector
 geometry, removed singleton axes, split register endpoints, generated predicate
-identity, and physical name collisions at Init, TopoSort, and InferAllWidth.
+identity, original Node names, repeated and cross-parent name collisions, and
+register bindings at Init, TopoSort, and InferAllWidth. The same fixture runs
+with and without native tracing and requires identical graph JSON at each stage.
 The source aggregate, memory, and expression inventory tests additionally cover
 mport/address origins, depth-one-memory replacement, aggregate aliases, and
 ordinary/sidecar consistency.

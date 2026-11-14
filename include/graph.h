@@ -35,6 +35,8 @@ struct SourceScope {
   std::vector<std::string> semanticPath;
 };
 
+class SemanticNodeExchange;
+
 class graph {
   FILE *srcFp;
   int srcFileIdx;
@@ -89,6 +91,8 @@ class graph {
   void detectSortedSuperLoop();
   void when2mux();
  public:
+  SemanticNodeExchange* semanticNodeExchange = nullptr;
+  std::string semanticNodeRunId;
   bool sourceAggregateInventoryComplete = false;
   std::vector<SourceAggregate> sourceAggregates;
   bool sourceScopeInventoryComplete = false;

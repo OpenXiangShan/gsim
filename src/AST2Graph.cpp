@@ -1860,12 +1860,8 @@ bool nameExist(std::string str) {
   return allSignals.find(str) != allSignals.end();
 }
 
-Node* changeName(std::string oldName, std::string newName) {
-  Assert(allSignals.find(oldName) != allSignals.end(), "signal %s not found", oldName.c_str());
-  allSignals[oldName]->name = newName;
-  allSignals[newName] = allSignals[oldName];
-  allSignals.erase(oldName);
-  return allSignals[newName];
+bool reserveGeneratedSignalName(const std::string& name, Node* node) {
+  return allSignals.emplace(name, node).second;
 }
 
 void writer2Reg(ExpTree* tree) {

@@ -1,5 +1,6 @@
 #include "common.h"
 #include "NodeEvolution.h"
+#include "SemanticNodeExchange.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -13,8 +14,7 @@
 #include <utility>
 
 bool nextVarConnect(Node* node);
-bool nameExist(std::string str);
-Node* changeName(std::string oldName, std::string newName);
+bool reserveGeneratedSignalName(const std::string& name, Node* node);
 
 static std::set<Node*> fullyVisited;
 static std::set<Node*> partialVisited;
@@ -22,6 +22,7 @@ static std::set<Node*> partialVisited;
 static std::map<Node*, std::vector<Node*>> splitArrayMap;
 static std::map<Node*, bool> arraySplitMap;
 static NodeEvolutionTrace* splitTrace = nullptr;
+static SemanticNodeExchange* splitExchange = nullptr;
 static std::map<Node*, const char*> arrayKeepReasons;
 
 // Bundle memory ports share address expressions, and bundle registers share
@@ -491,6 +492,7 @@ void graph::splitArrayNode(Node* node, const char* reason) {
     arrayMember.push_back(node->arrayMemberNode(i));
   }
   splitArrayMap[node] = arrayMember;
+  if (splitExchange) splitExchange->split(node, arrayMember, reason);
   if (splitTrace) {
     std::ostringstream geometry;
     geometry << "{\"partition\":true,\"memberCount\":" << entryNum << ",\"physicalShape\":[";
@@ -535,7 +537,7 @@ void graph::splitArrayNode(Node* node, const char* reason) {
     if (next != node) next->erasePrev(node);
   }
   std::unique_ptr<ArrayRewriteOwners> rewriteOwners;
-  if (splitTrace) {
+  if (splitTrace || splitExchange) {
     rewriteOwners = std::make_unique<ArrayRewriteOwners>(checkNodes, node);
     splitRewriteOwners = rewriteOwners.get();
   }
@@ -553,9 +555,11 @@ void graph::splitArrayNode(Node* node, const char* reason) {
   if (rewriteOwners) {
     for (Node* n : rewriteOwners->changed) {
       if (n == node) continue;
-      splitTrace->event("rewrite", rewriteOwners->direct.count(n) ?
-          "split_array_reference_rewrite" : "split_array_shared_expression_rewrite", {n}, {n},
+      const char* reason = rewriteOwners->direct.count(n) ?
+          "split_array_reference_rewrite" : "split_array_shared_expression_rewrite";
+      if (splitTrace) splitTrace->event("rewrite", reason, {n}, {n},
           "{\"arrayParent\":{\"kind\":\"gsim-node\",\"id\":" + std::to_string(node->id) + ",\"generation\":0}}");
+      if (splitExchange) splitExchange->touch(n, reason);
     }
   }
 
@@ -574,6 +578,7 @@ void graph::splitArrayNode(Node* node, const char* reason) {
 }
 
 void graph::splitArray() {
+  splitExchange = semanticNodeExchange;
   fullyVisited.clear();
   partialVisited.clear();
   splitArrayMap.clear();
@@ -667,6 +672,9 @@ void graph::splitArray() {
     trace->finish();
     splitTrace = nullptr;
   }
+  if (splitExchange) splitExchange->commitSplitArray();
+  splitExchange = nullptr;
+  semanticNodeExchange = nullptr;
 }
 
 Node* Node::arrayMemberNode(int idx) {
@@ -686,15 +694,11 @@ Node* Node::arrayMemberNode(int idx) {
     memberName += "_" + std::to_string(index[i]);
   }
 
-  if (nameExist(memberName)) {
-    std::string newName = memberName + "_0";
-    Assert(!nameExist(newName), "%s already exist", newName.c_str());
-    Node* renamed = changeName(memberName, newName);
-    if (splitTrace) splitTrace->event("rewrite", "split_member_name_collision_rename", {renamed}, {renamed},
-        "{\"arrayParent\":{\"kind\":\"gsim-node\",\"id\":" + std::to_string(id) + ",\"generation\":0}}");
-  }
-
   Node* member = new Node(type);
+  const size_t preferredNameSize = memberName.size();
+  // Existing nodes keep their identity; only a new member may take a suffix.
+  // Reserve it now so later arrays also see names generated during this pass.
+  while (!reserveGeneratedSignalName(memberName, member)) memberName += "_0";
   member->name = memberName;
   member->clock = clock;
   member->reset = reset;
@@ -713,6 +717,11 @@ Node* Node::arrayMemberNode(int idx) {
   member->semanticShapeFieldDepths = semanticShapeFieldDepths;
   member->semanticIndices = semanticIndices;
   member->semanticAxes = semanticAxes;
+  if (identitySuffix) member->identitySuffix = std::make_unique<std::string>(*identitySuffix);
+  std::string memberSuffix;
+  for (const int coordinate : index) memberSuffix += "_" + std::to_string(coordinate);
+  memberSuffix += memberName.substr(preferredNameSize);
+  member->appendIdentitySuffix(memberSuffix);
   Assert(semanticAxes.size() == index.size(), "source axes mismatch for %s", name.c_str());
   for (size_t axis = 0; axis < index.size(); ++axis)
     member->semanticIndices[semanticAxes[axis]] = index[axis];
@@ -811,6 +820,10 @@ void graph::splitOptionalArray() {
         regsrc.push_back(splitArrayMap[arrayNode][i]);
         splitArrayMap[arrayNode][i]->bindReg(splitArrayMap[arrayNode->getDst()][i]);
         splitArrayMap[arrayNode][i]->updateDep();
+        if (splitExchange) {
+          splitExchange->touch(splitArrayMap[arrayNode][i], "register_member_pair_bound");
+          splitExchange->touch(splitArrayMap[arrayNode->getDst()][i], "register_member_pair_bound");
+        }
         if (splitTrace) {
           const std::vector<Node*> pair = {splitArrayMap[arrayNode][i], splitArrayMap[arrayNode->getDst()][i]};
           splitTrace->event("rewrite", "register_member_pair_bound", pair, pair,

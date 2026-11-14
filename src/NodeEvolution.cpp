@@ -263,6 +263,15 @@ void structure(std::ostream& out, const Node* node) {
 Fields entityFields(const Node* node) {
   Fields fields;
   fields.emplace_back("name", '"' + escape(node->name) + '"');
+  std::ostringstream nodePath;
+  nodePath << '[';
+  const auto tokens = node->identityPath();
+  for (size_t i = 0; i < tokens.size(); ++i) {
+    if (i) nodePath << ',';
+    nodePath << '"' << escape(tokens[i]) << '"';
+  }
+  nodePath << ']';
+  fields.emplace_back("nodePath", nodePath.str());
   fields.emplace_back("opKind", std::to_string(static_cast<int>(node->type)));
   std::ostringstream physical;
   physical << "{\"width\":" << node->width << ",\"signed\":" << (node->sign ? "true" : "false")
@@ -525,8 +534,9 @@ void NodeEvolutionTrace::finish() {
     // A component consisting exclusively of temporary/rolled-back entities
     // has no boundary effect. Keep all internal steps for surviving components.
     if (before.empty() && after.empty()) continue;
-    const char* action = onlyRetain ? "retain" : pureSplit ? "split" :
-                         before.empty() ? "create" : after.empty() ? "delete" : "rewrite";
+    // Node edits use one algebra. Splitting, merging and same-ID expression
+    // rewrites are all replacements; detailed producer decisions stay in steps.
+    const char* action = before.empty() ? "add" : after.empty() ? "delete" : "replace";
     mutableEvents.push_back(!onlyRetain);
     out << "{\"record\":\"event\",\"seq\":" << ++eventCount
         << ",\"action\":\"" << action << "\",\"reason\":\"" << escape(steps[component.front()].reason)
@@ -534,7 +544,8 @@ void NodeEvolutionTrace::finish() {
     references(out, before);
     out << ",\"after\":";
     references(out, after);
-    out << ",\"geometry\":{\"partition\":" << (pureSplit ? "true" : "false") << "},\"steps\":[";
+    out << ",\"identity\":" << (onlyRetain ? "true" : "false")
+        << ",\"geometry\":{\"partition\":" << (pureSplit ? "true" : "false") << "},\"steps\":[";
     for (size_t position = 0; position < component.size(); ++position) {
       const size_t i = component[position];
       const Step& step = steps[i];

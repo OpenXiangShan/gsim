@@ -6,6 +6,7 @@
 #define NODE_H
 
 #include "debug.h"
+#include <memory>
 std::string format(const char *fmt, ...);
 
 class NodeComponent;
@@ -113,6 +114,24 @@ class Node {
   std::vector<int> semanticShapeFieldDepths;
   std::vector<int> semanticIndices;
   std::vector<int> semanticAxes;
+  // Current object identity evolves independently of its immutable AST origin.
+  // Only renamed/split objects allocate suffix storage.
+  std::unique_ptr<std::string> identitySuffix;
+  std::vector<std::string> identityPath() const {
+    std::vector<std::string> path = semanticPath;
+    if (path.empty()) return path;
+    if (sourceKind == SourceKind::MemoryReadAddress) {
+      // This address register has a separate pipeline stage correspondence.
+      path.push_back("$address");
+    } else if (type == NODE_MEMORY) {
+      if (semanticScopeDepth < 0 || static_cast<size_t>(semanticScopeDepth) >= path.size()) return {};
+      path.insert(path.begin() + semanticScopeDepth + 1, "$storage");
+    }
+    if (type == NODE_REG_DST) path.back() += "$NEXT";
+    if (identitySuffix) path.back() += *identitySuffix;
+    return path;
+  }
+  void appendIdentitySuffix(const std::string& suffix);
 
   Node(NodeType _type = NODE_OTHERS) {
     type    = _type;

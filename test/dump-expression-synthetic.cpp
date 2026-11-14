@@ -15,6 +15,21 @@ int main(int argc, char** argv) {
   circuit.name = "SyntheticExpressions";
   Node input(NODE_INP), condition, left, right, source(NODE_REG_SRC), destination(NODE_REG_DST);
   Node memory(NODE_MEMORY), reader(NODE_READER), intermediate;
+  {
+    Node identity(NODE_REG_SRC);
+    identity.semanticPath = {"instance", "state"};
+    identity.semanticScopeDepth = 1;
+    identity.appendIdentitySuffix("_0");
+    Node* duplicate = identity.dup(NODE_REG_DST);
+    duplicate->appendIdentitySuffix("_1");
+    Assert(identity.identityPath() == std::vector<std::string>({"instance", "state_0"}),
+           "identity suffix copy changed the original Node");
+    Assert(duplicate->identityPath() == std::vector<std::string>({"instance", "state$NEXT_0_1"}),
+           "duplicate lost current endpoint role or native identity suffix");
+    Assert(identity.semanticPath == duplicate->semanticPath,
+           "current identity must preserve the source path");
+    delete duplicate;
+  }
   input.name = "input";
   condition.name = "condition";
   left.name = "left";

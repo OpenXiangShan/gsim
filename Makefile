@@ -269,12 +269,12 @@ $(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/node-evolution-replay,$(GSIM_BU
 test-node-evolution: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/node-evolution-lifecycle $(GSIM_BUILD_DIR)/test/node-evolution-replay
 	@mkdir -p "$(NODE_EVOLUTION_TEST_OUTPUT)/plain"
 	@set -o pipefail; $(GSIM_BIN) --dir "$(NODE_EVOLUTION_TEST_OUTPUT)" \
-		--dump-json --dump-stages=Init,TopoSort --stop-after-stage=TopoSort \
+		--dump-json --dump-stages=Init,SplitArray,TopoSort --stop-after-stage=TopoSort \
 		--trace-node-evolution="$(NODE_EVOLUTION_TEST_OUTPUT)/evolution.jsonl" \
 		--trace-input-sha256="$$(sha256sum test/node-evolution.fir | cut -d ' ' -f1)" \
 		test/node-evolution.fir 2>&1 | tee "$(NODE_EVOLUTION_TEST_OUTPUT)/driver.log"
 	@set -o pipefail; $(GSIM_BIN) --dir "$(NODE_EVOLUTION_TEST_OUTPUT)/plain" \
-		--dump-json --dump-stages=Init,TopoSort --stop-after-stage=TopoSort \
+		--dump-json --dump-stages=Init,SplitArray,TopoSort --stop-after-stage=TopoSort \
 		test/node-evolution.fir 2>&1 | tee "$(NODE_EVOLUTION_TEST_OUTPUT)/plain/driver.log"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_node_evolution.py --work "$(NODE_EVOLUTION_TEST_OUTPUT)"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_node_evolution_lifecycle.py \
@@ -293,11 +293,21 @@ test-node-evolution: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/node-evolution-lifecycle
 SEMANTIC_LINEAGE_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/semantic-lineage
 .PHONY: test-semantic-lineage
 test-semantic-lineage: $(GSIM_BIN)
-	@mkdir -p "$(SEMANTIC_LINEAGE_TEST_OUTPUT)"
+	@mkdir -p "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/exchange"
 	@set -o pipefail; $(GSIM_BIN) --dir "$(SEMANTIC_LINEAGE_TEST_OUTPUT)" \
 		--dump-json --sep-aggr=__DOT__ --dump-stages=Init,TopoSort,InferAllWidth \
 		--stop-after-stage=InferAllWidth test/dump-semantic-lineage.fir \
 		2>&1 | tee "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/driver.log"
+	@set -o pipefail; $(GSIM_BIN) --dir "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced" \
+		--dump-json --sep-aggr=__DOT__ --dump-stages=Init,TopoSort,InferAllWidth \
+		--trace-node-evolution="$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/evolution.jsonl" \
+		--semantic-node-exchange="$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/exchange" \
+		--trace-input-sha256="$$(sha256sum test/dump-semantic-lineage.fir | cut -d ' ' -f1)" \
+		--stop-after-stage=InferAllWidth test/dump-semantic-lineage.fir \
+		2>&1 | tee "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/driver.log"
+	cmp "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/DumpSemanticLineage_0Init.json" "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/DumpSemanticLineage_0Init.json"
+	cmp "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/DumpSemanticLineage_1TopoSort.json" "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/DumpSemanticLineage_1TopoSort.json"
+	cmp "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/DumpSemanticLineage_2InferAllWidth.json" "$(SEMANTIC_LINEAGE_TEST_OUTPUT)/traced/DumpSemanticLineage_2InferAllWidth.json"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_semantic_lineage.py \
 		--work "$(SEMANTIC_LINEAGE_TEST_OUTPUT)"
 
@@ -305,6 +315,29 @@ EXPRESSION_TEST_OBJECTS :=
 $(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/dump-expression-synthetic.o,test/dump-expression-synthetic.cpp,$(CXXFLAGS),EXPRESSION_TEST_OBJECTS,$(PARSER_GEN_HEADER)))
 -include $(EXPRESSION_TEST_OBJECTS:.o=.d)
 $(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/dump-expression-synthetic,$(filter-out $(GSIM_BUILD_DIR)/src/main.o,$(GSIM_OBJS)) $(EXPRESSION_TEST_OBJECTS),$(CXXFLAGS) -lgmp))
+
+SEMANTIC_EXCHANGE_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/semantic-node-exchange
+SEMANTIC_EXCHANGE_TEST_OBJECTS :=
+$(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/semantic-node-exchange.o,test/semantic-node-exchange.cpp,$(CXXFLAGS),SEMANTIC_EXCHANGE_TEST_OBJECTS,$(PARSER_GEN_HEADER)))
+-include $(SEMANTIC_EXCHANGE_TEST_OBJECTS:.o=.d)
+$(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/semantic-node-exchange,$(filter-out $(GSIM_BUILD_DIR)/src/main.o,$(GSIM_OBJS)) $(SEMANTIC_EXCHANGE_TEST_OBJECTS),$(CXXFLAGS) -lgmp))
+.PHONY: test-semantic-node-exchange
+test-semantic-node-exchange: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/semantic-node-exchange
+	@mkdir -p "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/plain"
+	$(GSIM_BUILD_DIR)/test/semantic-node-exchange "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/synthetic"
+	$(GSIM_BIN) --dir="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/native" \
+		--semantic-node-exchange="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/native" \
+		--dump-json --dump-stages=Init,SplitArray --stop-after-stage=SplitArray test/node-evolution.fir
+	$(GSIM_BIN) --dir="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/plain" \
+		--dump-json --dump-stages=Init,SplitArray --stop-after-stage=SplitArray test/node-evolution.fir
+	cmp "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/native/NodeEvolution_0Init.json" "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/plain/NodeEvolution_0Init.json"
+	cmp "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/native/NodeEvolution_1SplitArray.json" "$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/plain/NodeEvolution_1SplitArray.json"
+	$(GSIM_BIN) --semantic-node-exchange="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/snapshot-init" \
+		--semantic-node-exchange-mode=snapshot --semantic-node-exchange-stage=Init \
+		--stop-after-stage=Init test/node-evolution.fir
+	$(GSIM_BIN) --semantic-node-exchange="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/snapshot-after" \
+		--semantic-node-exchange-mode=snapshot --stop-after-stage=SplitArray test/node-evolution.fir
+
 .PHONY: test-expression-inventory
 test-expression-inventory: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/dump-expression-synthetic
 	@mkdir -p "$(EXPRESSION_DUMP_TEST_OUTPUT)/without-sidecar"

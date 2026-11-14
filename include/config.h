@@ -18,6 +18,9 @@ struct Config {
   std::string SplitArrayMapPath;
   std::string NodeEvolutionTracePath;
   std::string NodeEvolutionInputSha256;
+  std::string SemanticNodeExchangePath;
+  std::string SemanticNodeExchangeMode = "trace";
+  std::string SemanticNodeExchangeStage = "SplitArray";
   int SuperNodeMaxSize;
   uint32_t cppMaxSizeKB;
   std::string sep_module;

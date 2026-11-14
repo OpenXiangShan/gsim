@@ -4,6 +4,12 @@
 
 int Node::counter = 1;
 
+void Node::appendIdentitySuffix(const std::string& suffix) {
+  if (suffix.empty()) return;
+  if (!identitySuffix) identitySuffix = std::make_unique<std::string>();
+  *identitySuffix += suffix;
+}
+
 void Node::updateConnect() {
   if (type == NODE_REG_SRC) return;
   std::queue<ENode*> q;
@@ -157,6 +163,7 @@ Node* Node::dup(NodeType _type, std::string _name) {
   duplicate->semanticShapeFieldDepths = semanticShapeFieldDepths;
   duplicate->semanticIndices = semanticIndices;
   duplicate->semanticAxes = semanticAxes;
+  if (identitySuffix) duplicate->identitySuffix = std::make_unique<std::string>(*identitySuffix);
   for (int dim : dimension) duplicate->dimension.push_back(dim);
   for (auto param : params) duplicate->params.push_back(param);
 

@@ -76,6 +76,12 @@ def check(work):
     all_ids = before.keys() | after.keys()
     dispositions, creations = Counter(), Counter()
     for event in events:
+        assert event["action"] in ("add", "delete", "replace")
+        assert event["action"] == ("add" if not event["before"] else
+                                    "delete" if not event["after"] else "replace")
+        if event["identity"]:
+            assert event["before"] == event["after"]
+            assert all(step["action"] == "retain" for step in event["steps"])
         for ref in event["before"]:
             sid = ref_id(ref)
             assert sid in before
@@ -139,9 +145,20 @@ def check(work):
         if "registerPair" in entity:
             pair = ref_id(entity["registerPair"])
             assert ref_id(after[pair]["registerPair"]) == sid
-    for stage in ("0Init", "1TopoSort"):
+    inventories = {}
+    for stage in ("0Init", "1SplitArray", "2TopoSort"):
         assert (work / f"NodeEvolution_{stage}.json").read_bytes() == (
             work / "plain" / f"NodeEvolution_{stage}.json").read_bytes()
+        graph = json.loads((work / f"NodeEvolution_{stage}.json").read_text())
+        inventories[stage] = {node["id"]: node for node in graph["nodes"] + graph["memories"]}
+        assert all(node["status"] != "DEAD_NODE" for node in inventories[stage].values())
+    # At the exact split boundary, graph JSON must expose the same live Node
+    # identities as the native trace, before topoSort rebuilds sortedSuper.
+    assert inventories["0Init"].keys() == before.keys()
+    assert inventories["1SplitArray"].keys() == after.keys()
+    assert inventories["1SplitArray"].keys() == inventories["2TopoSort"].keys()
+    assert members <= inventories["1SplitArray"].keys()
+    assert not split_parents & inventories["1SplitArray"].keys()
     assert not (work / "plain" / "evolution.jsonl").exists()
     print(json.dumps({"before": len(before), "after": len(after), "events": len(events),
                       "native_steps": len(steps), "mutations": len(mutations), "replay_exact": True,

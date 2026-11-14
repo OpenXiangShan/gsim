@@ -18,7 +18,15 @@ static std::vector<const Node*> collectGraphNodes(const graph* g) {
   }
   if (!g->allNodes.empty()) {
     nodes.reserve(g->allNodes.size());
-    for (const Node* node : g->allNodes) nodes.push_back(node);
+    std::unordered_set<const Node*> visited;
+    const auto append = [&](const Node* node) {
+      if (node->status != DEAD_NODE && visited.insert(node).second) nodes.push_back(node);
+    };
+    for (const Node* node : g->allNodes) append(node);
+    // splitArray keeps its new members in the explicit evolution map until
+    // topoSort builds sortedSuper. The old allNodes entries include dead parents.
+    for (const auto& [parent, members] : g->splitArraySources())
+      for (const Node* member : members) append(member);
     return nodes;
   }
   std::unordered_set<const Node*> visited;
@@ -121,7 +129,13 @@ static void dumpSemantic(std::ostream& out, const Node* node) {
       node->type == NODE_MEMORY ? "memory-storage" :
       node->type == NODE_REG_SRC ? "register-current" :
       node->type == NODE_REG_DST ? "register-next" : "value";
-  out << ",\"semantic\":{\"path\":[";
+  out << ",\"nodePath\":[";
+  const auto identityPath = node->identityPath();
+  for (size_t i = 0; i < identityPath.size(); ++i) {
+    if (i) out << ',';
+    out << '\"' << jsonEscape(identityPath[i]) << '\"';
+  }
+  out << "],\"semantic\":{\"path\":[";
   for (size_t i = 0; i < node->semanticPath.size(); ++i) {
     if (i) out << ',';
     out << '\"' << jsonEscape(node->semanticPath[i]) << '\"';
