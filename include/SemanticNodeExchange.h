@@ -49,17 +49,32 @@ struct SemanticNodeSnapshot {
   static SemanticNodeSnapshot capture(graph& graph);
 };
 
+struct SemanticNodeExchangePass {
+  std::string name = "splitArray";
+  std::string instance = "SplitArray#0";
+  std::string beforeStage = "Init";
+  std::string afterStage = "SplitArray";
+  bool deleteOnly = false;
+};
+
 // Public named-boundary exchange. No ENode or scheduling graph is serialized.
 class SemanticNodeExchange {
  public:
   SemanticNodeExchange(graph& graph, const std::string& directory,
-                       const std::string& mode, const std::string& inputSha256 = "");
+                       const std::string& mode, const std::string& inputSha256 = "",
+                       const SemanticNodeExchangePass& pass = {});
   ~SemanticNodeExchange();
   SemanticNodeExchange(const SemanticNodeExchange&) = delete;
   SemanticNodeExchange& operator=(const SemanticNodeExchange&) = delete;
 
   void touch(Node* node, const char* reason);
   void split(Node* parent, const std::vector<Node*>& members, const char* reason);
+  void erase(Node* node, const char* reason);
+  void retain(Node* node, const char* reason, Node* dependency = nullptr);
+  void commitPass();
+  void finishPass();
+  // Static preparation bridge, deliberately not an evolution transaction.
+  void finishPreparation();
   // Commit executes inside the pass; export runs after the pass returns.
   void commitSplitArray();
   void finishSplitArray();

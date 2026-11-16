@@ -8,6 +8,9 @@
 #include "common.h"
 #include "graph.h"
 #include "SemanticNodeExchange.h"
+#include <chrono>
+#include <iomanip>
+#include <stdexcept>
 
 #include <sstream>
 #include <getopt.h>
@@ -73,26 +76,91 @@ static inline bool shouldStopAfterStage(const std::string& name) {
   return !globalConfig.StopAfterStage.empty() && globalConfig.StopAfterStage == name;
 }
 
+static void recordStageTiming(std::string stage, const char* scope, double wallSeconds) {
+  if (globalConfig.TimingOutput.empty()) return;
+  if (stage == "{g->splitArray()}") stage = "SplitArray";
+  else if (stage == "{g->detectLoop()}") stage = "DetectLoop";
+  else if (stage == "{g->inferAllWidth()}") stage = "InferAllWidth";
+  static std::ofstream output(globalConfig.TimingOutput);
+  static std::map<std::pair<std::string, std::string>, size_t> instances;
+  if (!output) throw std::runtime_error("Cannot write GSIM stage timings");
+  const std::string instanceStage = stage == "RemoveDeadNodes0" ? "RemoveDeadNodes" : stage;
+  const size_t ordinal = instances[{instanceStage, scope}]++;
+  const auto quote = [](const std::string& value) {
+    std::string result = "\"";
+    for (char character : value) {
+      if (character == '\\' || character == '"') result += '\\';
+      result += character;
+    }
+    return result + '"';
+  };
+  output << "{\"schema\":\"gsim-stage-timing.v1\",\"stage\":" << quote(stage)
+         << ",\"pass_instance\":" << quote(instanceStage + "#" + std::to_string(ordinal))
+         << ",\"scope\":" << quote(scope) << ",\"clock\":\"steady_clock\",\"wall_s\":"
+         << std::setprecision(17) << wallSeconds << ",\"complete\":true}\n";
+  output.flush();
+  if (!output) throw std::runtime_error("Cannot finish GSIM stage timing record");
+}
+
 static inline bool handleStageBoundary(graph* g, const std::string& name, int& dumpIdx) {
+  const auto timingStart = std::chrono::steady_clock::now();
   static std::unique_ptr<SemanticNodeExchange> semanticExchange;
-  if (name == "Init" && !globalConfig.SemanticNodeExchangePath.empty()) {
-    const bool initSnapshot = globalConfig.SemanticNodeExchangeMode == "snapshot" &&
-                              globalConfig.SemanticNodeExchangeStage == "Init";
-    Assert(globalConfig.StopAfterStage != "Init" || initSnapshot,
-           "SemanticNode exchange requires SplitArray; select snapshot stage Init to stop at Init");
-    semanticExchange = std::make_unique<SemanticNodeExchange>(*g, globalConfig.SemanticNodeExchangePath,
-        globalConfig.SemanticNodeExchangeMode, globalConfig.NodeEvolutionInputSha256);
-    if (initSnapshot) semanticExchange->finishSnapshot("Init");
-    else if (globalConfig.SemanticNodeExchangeMode == "trace")
-      g->semanticNodeExchange = semanticExchange.get();
+  static std::unique_ptr<SemanticNodeExchange> preparation;
+  static size_t dceOrdinal = 0;
+  const bool firstDce = name == "RemoveDeadNodes" && dceOrdinal++ == 0;
+  const std::string stage = firstDce ? "RemoveDeadNodes0" : name;
+  if (!globalConfig.SemanticNodeExchangePath.empty()) {
+    const auto& selection = globalConfig.SemanticNodeExchangePass;
+    const auto& directory = globalConfig.SemanticNodeExchangePath;
+    const auto& hash = globalConfig.NodeEvolutionInputSha256;
+    const bool pipeline = selection == "pipeline";
+    if (globalConfig.SemanticNodeExchangeMode == "snapshot") {
+      if (globalConfig.SemanticNodeExchangeStage == stage) {
+        SemanticNodeExchangePass pass;
+        if (stage == "InferAllWidth" || stage == "RemoveDeadNodes0")
+          pass = {"removeDeadNodes", "RemoveDeadNodes#0", "InferAllWidth", "RemoveDeadNodes0", true};
+        SemanticNodeExchange snapshot(*g, directory, "snapshot", hash, pass);
+        snapshot.finishSnapshot(stage);
+      }
+    } else {
+      if (name == "Init" && (selection == "splitArray" || pipeline)) {
+        Assert(globalConfig.StopAfterStage != "Init",
+               "SemanticNode trace requires a pass; select snapshot stage Init to stop at Init");
+        semanticExchange = std::make_unique<SemanticNodeExchange>(*g,
+            pipeline ? directory + "/split" : directory, "trace", hash);
+        g->semanticNodeExchange = semanticExchange.get();
+      }
+      if (name == "SplitArray") {
+        if (semanticExchange) {
+          semanticExchange->finishPass();
+          g->semanticNodeExchange = nullptr;
+          semanticExchange.reset();
+        }
+        if (selection == "dce" || pipeline) {
+          SemanticNodeExchangePass bridge{"preparation", "PostSplitPreparation#0", "SplitArray", "InferAllWidth", false};
+          preparation = std::make_unique<SemanticNodeExchange>(*g, directory + "/preparation", "preparation", hash, bridge);
+        }
+      }
+      if (name == "InferAllWidth" && preparation) {
+        preparation->finishPreparation();
+        preparation.reset();
+        SemanticNodeExchangePass dce{"removeDeadNodes", "RemoveDeadNodes#0", "InferAllWidth", "RemoveDeadNodes0", true};
+        semanticExchange = std::make_unique<SemanticNodeExchange>(*g,
+            pipeline ? directory + "/dce" : directory, "trace", hash, dce);
+        g->semanticNodeExchange = semanticExchange.get();
+      }
+      if (firstDce && semanticExchange && (selection == "dce" || pipeline)) {
+        semanticExchange->finishPass();
+        g->semanticNodeExchange = nullptr;
+        semanticExchange.reset();
+      }
+    }
   }
-  if (name == "SplitArray" && semanticExchange &&
-      !(globalConfig.SemanticNodeExchangeMode == "snapshot" && globalConfig.SemanticNodeExchangeStage == "Init")) {
-    if (globalConfig.SemanticNodeExchangeMode == "snapshot") semanticExchange->finishSnapshot("SplitArray");
-    else semanticExchange->finishSplitArray();
-  }
-  if (globalConfig.EnableDumpGraph && shouldDumpStage(name)) g->dump(std::to_string(dumpIdx ++) + name);
-  return shouldStopAfterStage(name);
+  if (globalConfig.EnableDumpGraph && (shouldDumpStage(name) || (firstDce && shouldDumpStage(stage))))
+    g->dump(std::to_string(dumpIdx ++) +
+            (firstDce && globalConfig.DumpStages.count(stage) ? stage : name));
+  recordStageTiming(stage, "boundary", std::chrono::duration<double>(std::chrono::steady_clock::now() - timingStart).count());
+  return shouldStopAfterStage(name) || (firstDce && shouldStopAfterStage(stage));
 }
 
 
@@ -103,10 +171,13 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
       fflush(stderr); \
     } \
     struct timeval start = getTime(); \
+    const auto monotonicStart = std::chrono::steady_clock::now(); \
     func; \
+    const auto monotonicEnd = std::chrono::steady_clock::now(); \
     struct timeval end = getTime(); \
     const char* label = strlen(name) ? name : "{" #func "}"; \
     showTime(label, start, end); \
+    recordStageTiming(label, "pass", std::chrono::duration<double>(monotonicEnd - monotonicStart).count()); \
     if (globalConfig.LogLevel > 0 && strlen(name) != 0) { \
       fprintf(stderr, "[GSIM] %s done\n", name); \
       fflush(stderr); \
@@ -154,7 +225,9 @@ static void printUsage(const char* ProgName) {
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
             << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
-            << "      --semantic-node-exchange-stage=STAGE Snapshot stage: Init or SplitArray (default).\n"
+            << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), InferAllWidth, RemoveDeadNodes0.\n"
+            << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, or pipeline.\n"
+            << "      --timing-output=PATH        Write monotonic pass/boundary wall-time JSONL.\n"
             << "      --dump-expressions=KINDS     Write faithful expression JSONL sidecars for source kinds.\n"
             << "      --dump-expression-ids=PATH  Add newline-separated physical seed IDs.\n"
             << "      --dump-expression-closure=MODE  none, combinational (default), source-cuts, or transitive.\n"
@@ -199,6 +272,8 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_SEMANTIC_NODE_EXCHANGE,
     OPT_SEMANTIC_NODE_EXCHANGE_MODE,
     OPT_SEMANTIC_NODE_EXCHANGE_STAGE,
+    OPT_SEMANTIC_NODE_EXCHANGE_PASS,
+    OPT_TIMING_OUTPUT,
   };
 
   const struct option Table[] = {
@@ -230,6 +305,8 @@ static char* parseCommandLine(int argc, char** argv) {
       {"semantic-node-exchange", required_argument, nullptr, 0},
       {"semantic-node-exchange-mode", required_argument, nullptr, 0},
       {"semantic-node-exchange-stage", required_argument, nullptr, 0},
+      {"semantic-node-exchange-pass", required_argument, nullptr, 0},
+      {"timing-output", required_argument, nullptr, 0},
       {nullptr, no_argument, nullptr, 0},
   };
 
@@ -356,7 +433,19 @@ static char* parseCommandLine(int argc, char** argv) {
                 case OPT_SEMANTIC_NODE_EXCHANGE_STAGE:
                   globalConfig.SemanticNodeExchangeStage = optarg;
                   Assert(globalConfig.SemanticNodeExchangeStage == "Init" ||
-                         globalConfig.SemanticNodeExchangeStage == "SplitArray", "Invalid SemanticNode exchange stage %s", optarg);
+                         globalConfig.SemanticNodeExchangeStage == "SplitArray" ||
+                         globalConfig.SemanticNodeExchangeStage == "InferAllWidth" ||
+                         globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes0", "Invalid SemanticNode exchange stage %s", optarg);
+                  break;
+                case OPT_SEMANTIC_NODE_EXCHANGE_PASS:
+                  globalConfig.SemanticNodeExchangePass = optarg;
+                  Assert(globalConfig.SemanticNodeExchangePass == "splitArray" ||
+                         globalConfig.SemanticNodeExchangePass == "dce" ||
+                         globalConfig.SemanticNodeExchangePass == "pipeline", "Invalid SemanticNode exchange pass %s", optarg);
+                  break;
+                case OPT_TIMING_OUTPUT:
+                  Assert(optarg[0] != '\0', "Stage timing output path must not be empty");
+                  globalConfig.TimingOutput = optarg;
                   break;
                 default: printUsage(argv[0]); std::cout.flush(); fflush(nullptr); _exit(EXIT_SUCCESS);
               }

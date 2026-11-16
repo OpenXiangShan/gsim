@@ -279,6 +279,7 @@ struct SemanticNodeExchange::Impl {
   class graph& graph;
   std::filesystem::path directory;
   std::string mode, runId, sessionId, inputSha256;
+  SemanticNodeExchangePass pass;
   SemanticNodeSnapshot before;
   std::map<SemanticConnectionDefinition, int> connectionIds;
   int nextConnectionId = 1;
@@ -286,29 +287,102 @@ struct SemanticNodeExchange::Impl {
   std::vector<Lineage> lineage;
   std::set<std::string> reasons;
   std::unique_ptr<Journal> journal;
+  std::vector<unsigned char> deleted;
+  std::vector<std::string> deletionReasons{std::string()};
+  using IndexedConnection = std::pair<const SemanticConnectionDefinition, int>;
+  std::vector<const SemanticNodeDefinition*> originalNodes;
+  std::vector<size_t> incidentOffsets;
+  std::vector<const IndexedConnection*> incidentConnections, removedConnections;
+  std::vector<unsigned char> removedConnectionReasons;
+  std::vector<std::pair<Node*, int>> removedNodes;
+  std::map<std::string, size_t> incompleteConnections;
+  std::ofstream decisions;
+  size_t decisionCount = 0;
   bool recorded = false;
   bool finished = false;
 
   Impl(class graph& source, const std::string& path, const std::string& exportMode,
-       const std::string& inputHash) : graph(source), directory(path), mode(exportMode), inputSha256(inputHash) {
-    if (mode != "snapshot" && mode != "trace") throw std::invalid_argument("Invalid SemanticNode exchange mode");
+       const std::string& inputHash, const SemanticNodeExchangePass& passInfo) : graph(source), directory(path),
+       mode(exportMode), inputSha256(inputHash), pass(passInfo) {
+    if (mode != "snapshot" && mode != "trace" && mode != "preparation")
+      throw std::invalid_argument("Invalid SemanticNode exchange mode");
+    if (pass.name.empty() || pass.instance.empty() || pass.beforeStage.empty() || pass.afterStage.empty())
+      throw std::invalid_argument("Invalid SemanticNode exchange pass identity");
     if (path.empty()) throw std::invalid_argument("SemanticNode exchange directory is empty");
     if (graph.name.empty()) throw std::invalid_argument("SemanticNode exchange graph identity is empty");
     if (!inputHash.empty() && (inputHash.size() != 64 ||
         inputHash.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
       throw std::invalid_argument("SemanticNode exchange input SHA256 must contain 64 hexadecimal characters");
     std::filesystem::create_directories(directory);
+    for (const char* artifact : {"evolution.tsv", "after.nodes.tsv", "after.connections.tsv", "summary.json"})
+      std::filesystem::remove(directory / artifact);
     static unsigned long long sessionCounter = 0;
     const auto now = std::chrono::system_clock::now().time_since_epoch().count();
     if (graph.semanticNodeRunId.empty())
       graph.semanticNodeRunId = "gsim-" + std::to_string(getpid()) + '-' + std::to_string(now);
     runId = graph.semanticNodeRunId;
     sessionId = runId + '-' + std::to_string(++sessionCounter);
-    if (mode == "trace") {
+    if (mode == "trace" || mode == "preparation") {
       before = SemanticNodeSnapshot::capture(graph);
       assignConnectionIds(before);
-      writeSnapshot(before, "before.", "Init", sessionId + "-before");
+      writeSnapshot(before, "before.", pass.beforeStage, sessionId + "-before");
+      if (mode == "trace" && pass.deleteOnly) {
+        indexDeletionBoundaries();
+        decisions.open(directory / "decisions.pending");
+        if (!decisions) throw std::runtime_error("Cannot open native DCE decision spool");
+      }
     }
+  }
+
+  template<typename Apply>
+  static void incidentNodes(const SemanticConnectionDefinition& edge, Apply apply) {
+    apply(edge.target);
+    if (edge.source >= 0 && edge.source != edge.target) apply(edge.source);
+    for (const int candidate : edge.candidates)
+      if (candidate != edge.target && candidate != edge.source) apply(candidate);
+  }
+
+  template<typename Apply>
+  static void incompleteKinds(const SemanticConnectionDefinition& edge, Apply apply) {
+    if (edge.resolution != "unresolved") return;
+    apply(edge.kind);
+    if (edge.kind == "unknown") {
+      apply("dependency");
+      if (edge.reason == "unsupported_active_memory_operation") {
+        apply("storage_read");
+        apply("storage_write");
+      }
+    }
+  }
+
+  void indexDeletionBoundaries() {
+    const size_t capacity = before.nodes.empty() ? 0 : static_cast<size_t>(before.nodes.rbegin()->first) + 1;
+    originalNodes.resize(capacity);
+    deleted.resize(capacity);
+    incidentOffsets.resize(capacity + 1);
+    removedConnectionReasons.resize(nextConnectionId);
+    for (const auto& node : before.nodes) originalNodes[node.first] = &node.second;
+    for (const char* kind : connectionKinds) incompleteConnections.emplace(kind, 0);
+    for (const auto& entry : connectionIds) {
+      incidentNodes(entry.first, [&](int node) { ++incidentOffsets.at(static_cast<size_t>(node) + 1); });
+      incompleteKinds(entry.first, [&](const std::string& kind) { ++incompleteConnections.at(kind); });
+    }
+    for (size_t i = 1; i < incidentOffsets.size(); ++i) incidentOffsets[i] += incidentOffsets[i - 1];
+    incidentConnections.resize(incidentOffsets.back());
+    for (const auto& entry : connectionIds)
+      incidentNodes(entry.first, [&](int node) { incidentConnections[incidentOffsets[node]++] = &entry; });
+    for (size_t i = incidentOffsets.size(); i-- > 1;) incidentOffsets[i] = incidentOffsets[i - 1];
+    incidentOffsets[0] = 0;
+  }
+
+  bool originalNode(int id) const {
+    return id >= 0 && static_cast<size_t>(id) < originalNodes.size() && originalNodes[id];
+  }
+
+  ~Impl() {
+    decisions.close();
+    std::error_code ignored;
+    std::filesystem::remove(directory / "decisions.pending", ignored);
   }
 
   void assignConnectionIds(const SemanticNodeSnapshot& snapshot) {
@@ -326,6 +400,7 @@ struct SemanticNodeExchange::Impl {
                      const std::string& stage, const std::string& snapshotId) {
     std::string metadata = namespaceJson() + ",\"snapshot_id\":" + jsonString(snapshotId) +
         ",\"root_name\":" + jsonString(graph.name) + ",\"stage\":" + jsonString(stage) +
+        ",\"pass_instance\":" + jsonString(pass.instance) +
         ",\"producer_version\":" + jsonString(GSIM_VERSION);
     if (!inputSha256.empty()) metadata += ",\"input_identity\":{\"sha256\":" + jsonString(inputSha256) + '}';
     std::ofstream nodes(directory / (prefix + "nodes.tsv"));
@@ -364,12 +439,14 @@ struct SemanticNodeExchange::Impl {
   void touch(Node* node, const char* reason) {
     if (finished || recorded) throw std::logic_error("SemanticNode exchange transaction is already committed");
     if (mode != "trace") return;
+    if (pass.deleteOnly) throw std::logic_error("DCE cannot replace a public Node");
     if (!node || !reason || !*reason) throw std::invalid_argument("Invalid native SemanticNode touch");
     dirty.insert(node->id);
     reasons.insert(reason);
   }
 
   void split(Node* parent, const std::vector<Node*>& members, const char* reason) {
+    if (pass.deleteOnly) throw std::logic_error("DCE cannot split a public Node");
     touch(parent, reason);
     if (mode != "trace") return;
     for (size_t index = 0; index < members.size(); ++index) {
@@ -384,18 +461,90 @@ struct SemanticNodeExchange::Impl {
     }
   }
 
+  void erase(Node* node, const char* reason) {
+    if (finished || recorded || !pass.deleteOnly || mode != "trace")
+      throw std::logic_error("Invalid native DCE deletion lifecycle");
+    if (!node || !originalNode(node->id) || !reason || !*reason)
+      throw std::invalid_argument("Invalid native DCE deletion evidence");
+    if (static_cast<size_t>(node->id) >= deleted.size()) deleted.resize(static_cast<size_t>(node->id) + 1);
+    if (deleted[node->id]) throw std::logic_error("Duplicate native DCE deletion evidence");
+    auto found = std::find(deletionReasons.begin(), deletionReasons.end(), reason);
+    if (found == deletionReasons.end()) {
+      if (deletionReasons.size() >= 256) throw std::logic_error("Too many native DCE deletion reasons");
+      deletionReasons.emplace_back(reason);
+      found = deletionReasons.end() - 1;
+    }
+    deleted[node->id] = static_cast<unsigned char>(found - deletionReasons.begin());
+    removedNodes.emplace_back(node, node->id);
+    for (size_t index = incidentOffsets[node->id]; index != incidentOffsets[node->id + 1]; ++index) {
+      const auto* connection = incidentConnections[index];
+      auto& reasonIndex = removedConnectionReasons[connection->second];
+      if (!reasonIndex) removedConnections.push_back(connection);
+      if (!reasonIndex || deleted[node->id] < reasonIndex) reasonIndex = deleted[node->id];
+    }
+  }
+
+  unsigned char deletionReason(int id) const {
+    return id >= 0 && static_cast<size_t>(id) < deleted.size() ? deleted[id] : 0;
+  }
+
+  void retain(Node* node, const char* reason, Node* dependency) {
+    if (finished || recorded || !pass.deleteOnly || mode != "trace")
+      throw std::logic_error("Invalid native DCE retention lifecycle");
+    if (!node || !originalNode(node->id) || !reason || !*reason ||
+        (dependency && !originalNode(dependency->id)))
+      throw std::invalid_argument("Invalid native DCE retention evidence");
+    decisions << "decision\t0\t" << ++decisionCount << "\t\\N\t" << tsv(reason)
+              << "\tnode\tbefore\t" << node->id << '\t'
+              << tsv("{\"pass\":" + jsonString(pass.name) +
+                     ",\"outcome\":\"retain\",\"blocker_node_ids\":" +
+                     (dependency ? "[" + std::to_string(dependency->id) + "]" : "[]") + '}') << '\n';
+    checkFile(decisions);
+  }
+
+  Journal commitDeletion() {
+    Journal result;
+    result.afterNodeCount = before.nodes.size() - removedNodes.size();
+    result.afterConnectionCount = before.connections.size() - removedConnections.size();
+    result.coverageSummary.coverage = before.coverage;
+    for (const auto& deletion : removedNodes) {
+      if (deletion.first->id != deletion.second || deletion.first->status != DEAD_NODE)
+        throw std::logic_error("Native DCE deletion did not retire its original Node");
+      result.beforeNodes.emplace(deletion.second, *originalNodes[deletion.second]);
+    }
+    for (const auto* connection : removedConnections) {
+      result.beforeConnections.emplace(connection->second, connection->first);
+      auto& coverage = result.coverageSummary.coverage.at(connection->first.kind);
+      if (connection->first.resolution == "resolved") --coverage.resolved;
+      else --coverage.unresolved;
+      incompleteKinds(connection->first, [&](const std::string& kind) { --incompleteConnections.at(kind); });
+    }
+    for (auto& entry : result.coverageSummary.coverage)
+      entry.second.complete = incompleteConnections.at(entry.first) == 0;
+    return result;
+  }
+
   Journal commit(const SemanticNodeSnapshot& actual) {
     Journal journal;
     journal.afterNodeCount = actual.nodes.size();
     journal.afterConnectionCount = actual.connections.size();
     journal.coverageSummary.coverage = actual.coverage;
     journal.reasons = reasons;
+    if (pass.deleteOnly) {
+      for (const auto& entry : actual.nodes) {
+        const auto original = before.nodes.find(entry.first);
+        if (original == before.nodes.end() || !(original->second == entry.second))
+          throw std::logic_error("DCE added or changed the identity of a surviving public Node");
+        if (deletionReason(entry.first)) throw std::logic_error("Native DCE deletion left a live public Node");
+      }
+    }
     for (const auto& entry : before.nodes) {
       const auto after = actual.nodes.find(entry.first);
       if (after == actual.nodes.end() || !(after->second == entry.second)) {
-        if (!dirty.count(entry.first)) throw std::logic_error("Public Node changed without native rewrite evidence");
+        if (!dirty.count(entry.first) && !deletionReason(entry.first))
+          throw std::logic_error("Public Node changed without native rewrite evidence");
       }
-      if (dirty.count(entry.first)) journal.beforeNodes.emplace(entry);
+      if (dirty.count(entry.first) || deletionReason(entry.first)) journal.beforeNodes.emplace(entry);
     }
     for (const auto& entry : actual.nodes) {
       if (!before.nodes.count(entry.first) && !dirty.count(entry.first))
@@ -403,6 +552,11 @@ struct SemanticNodeExchange::Impl {
       if (dirty.count(entry.first)) journal.afterNodes.emplace(entry);
     }
     const auto evidence = [&](const SemanticConnectionDefinition& edge) {
+      if (pass.deleteOnly) {
+        if (deletionReason(edge.target) || deletionReason(edge.source)) return true;
+        for (const int candidate : edge.candidates) if (deletionReason(candidate)) return true;
+        return false;
+      }
       if (dirty.count(edge.target) || (edge.source >= 0 && dirty.count(edge.source))) return true;
       for (const int candidate : edge.candidates) if (dirty.count(candidate)) return true;
       return false;
@@ -415,6 +569,7 @@ struct SemanticNodeExchange::Impl {
     assignConnectionIds(actual);
     for (const auto& edge : actual.connections) {
       if (before.connections.count(edge)) continue;
+      if (pass.deleteOnly) throw std::logic_error("DCE introduced an unexplained public connection");
       if (!evidence(edge)) throw std::logic_error("Public connection added without native rewrite evidence");
       journal.afterConnections.emplace(connectionIds.at(edge), edge);
     }
@@ -456,22 +611,53 @@ struct SemanticNodeExchange::Impl {
              << (subject ? subject : "\\N") << '\t' << (side ? side : "\\N") << '\t'
              << (id < 0 ? "\\N" : std::to_string(id)) << '\t' << tsv(detail) << '\n';
     };
-    std::string header = '{' + namespaceJson() + ",\"pass\":\"splitArray\",\"mode\":\"trace\","
+    std::string header = '{' + namespaceJson() + ",\"pass\":" + jsonString(pass.name) +
+        ",\"pass_instance\":" + jsonString(pass.instance) + ",\"mode\":\"trace\","
         "\"root_name\":" + jsonString(graph.name) + ",\"before_snapshot_id\":" +
         jsonString(sessionId + "-before") + ",\"after_snapshot_id\":" + jsonString(sessionId + "-after") +
         ",\"producer_version\":" + jsonString(GSIM_VERSION) +
         ",\"connection_scope\":\"active-named-boundaries\"";
     if (!inputSha256.empty()) header += ",\"input_identity\":{\"sha256\":" + jsonString(inputSha256) + '}';
     row("header", {}, {}, nullptr, nullptr, -1, header + '}');
+    if (pass.deleteOnly) {
+      decisions.close();
+      if (decisions.fail()) throw std::runtime_error("Cannot finish native DCE decisions");
+      std::ifstream input(directory / "decisions.pending");
+      if (!input) throw std::runtime_error("Cannot read native DCE decisions");
+      if (decisionCount) output << input.rdbuf();
+      ordinal = static_cast<unsigned>(decisionCount + 1);
+      const auto edgeReason = [&](const SemanticConnectionDefinition& edge) {
+        unsigned char reason = deletionReason(edge.target);
+        const auto add = [&](int id) {
+          const unsigned char candidate = deletionReason(id);
+          if (candidate && (!reason || candidate < reason)) reason = candidate;
+        };
+        add(edge.source);
+        for (const int candidate : edge.candidates) add(candidate);
+        return reason;
+      };
+      for (size_t reason = 1; reason < deletionReasons.size(); ++reason) {
+        ++seq;
+        ordinal = 0;
+        row("event", "delete", deletionReasons[reason], nullptr, nullptr, -1,
+            "{\"pass\":" + jsonString(pass.name) + '}');
+        for (const auto& entry : journal.beforeNodes)
+          if (deletionReason(entry.first) == reason)
+            row("edit", {}, {}, "node", "before", entry.first, nodeJson(entry.second));
+        for (const auto& entry : journal.beforeConnections)
+          if (edgeReason(entry.second) == reason)
+            row("edit", {}, {}, "connection", "before", entry.first, connectionJson(entry.first, entry.second));
+      }
+    }
     const size_t beforeCount = journal.beforeNodes.size() + journal.beforeConnections.size();
     const size_t afterCount = journal.afterNodes.size() + journal.afterConnections.size();
-    if (beforeCount || afterCount) {
+    if (!pass.deleteOnly && (beforeCount || afterCount)) {
       seq = 1;
       ordinal = 0;
       const std::string action = !beforeCount ? "add" : !afterCount ? "delete" : "replace";
       const std::vector<std::string> eventReasons(journal.reasons.begin(), journal.reasons.end());
       row("event", action, "split_array_native_rewrites", nullptr, nullptr, -1,
-          "{\"pass\":\"splitArray\",\"reasons\":" + jsonArray(eventReasons, jsonString) + '}');
+          "{\"pass\":" + jsonString(pass.name) + ",\"reasons\":" + jsonArray(eventReasons, jsonString) + '}');
       for (const auto& entry : journal.beforeNodes)
         row("edit", {}, {}, "node", "before", entry.first, nodeJson(entry.second));
       for (const auto& entry : journal.beforeConnections)
@@ -487,6 +673,7 @@ struct SemanticNodeExchange::Impl {
     }
     row("footer", {}, {}, nullptr, nullptr, -1,
         "{\"complete\":true,\"replayComplete\":true,\"eventCount\":" + std::to_string(seq) +
+        ",\"decisionCount\":" + std::to_string(decisionCount) +
         ",\"beforeNodeCount\":" + std::to_string(before.nodes.size()) +
         ",\"beforeConnectionCount\":" + std::to_string(before.connections.size()) +
         ",\"afterNodeCount\":" + std::to_string(journal.afterNodeCount) +
@@ -496,28 +683,72 @@ struct SemanticNodeExchange::Impl {
     checkFile(output);
   }
 
-  void commitSplitArray() {
+  void commitPass() {
     if (finished || recorded) throw std::logic_error("Invalid SemanticNode native transaction lifecycle");
     if (mode == "trace") {
       // This journal is fixed inside the producer pass. Export cannot complete
       // missing edits from a later independently captured after snapshot.
-      const auto committed = SemanticNodeSnapshot::capture(graph);
-      journal = std::make_unique<Journal>(commit(committed));
-      verify(*journal, committed);
+      if (pass.deleteOnly) {
+        journal = std::make_unique<Journal>(commitDeletion());
+      } else {
+        const auto committed = SemanticNodeSnapshot::capture(graph);
+        journal = std::make_unique<Journal>(commit(committed));
+        verify(*journal, committed);
+      }
     }
     recorded = true;
   }
 
-  void finishSplitArray() {
+  void finishPass() {
     if (finished || !recorded) throw std::logic_error("Native SemanticNode transaction was not committed");
     if (mode == "snapshot") {
-      finishSnapshot("SplitArray");
+      finishSnapshot(pass.afterStage);
       return;
     }
     const auto actualAfter = SemanticNodeSnapshot::capture(graph);
     verify(*journal, actualAfter);
-    writeSnapshot(actualAfter, "after.", "SplitArray", sessionId + "-after");
+    if (journal->coverageSummary.coverage.size() != actualAfter.coverage.size())
+      throw std::logic_error("Native SemanticNode journal lost connection coverage");
+    for (const auto& entry : actualAfter.coverage) {
+      const auto& expected = journal->coverageSummary.coverage.at(entry.first);
+      if (expected.complete != entry.second.complete || expected.resolved != entry.second.resolved ||
+          expected.unresolved != entry.second.unresolved)
+        throw std::logic_error("Native SemanticNode journal connection coverage disagrees with actual graph");
+    }
+    writeSnapshot(actualAfter, "after.", pass.afterStage, sessionId + "-after");
     writeJournal(*journal);
+    finished = true;
+  }
+
+  void finishPreparation() {
+    if (finished || recorded || mode != "preparation")
+      throw std::logic_error("Invalid static preparation bridge lifecycle");
+    const auto after = SemanticNodeSnapshot::capture(graph);
+    if (before.nodes != after.nodes)
+      throw std::logic_error("GSIM preparation changed a public Node identity or inventory");
+    size_t removed = 0, added = 0;
+    for (const auto& edge : before.connections) if (!after.connections.count(edge)) ++removed;
+    for (const auto& edge : after.connections) if (!before.connections.count(edge)) ++added;
+    assignConnectionIds(after);
+    writeSnapshot(after, "after.", pass.afterStage, sessionId + "-after");
+    std::ofstream output(directory / "summary.json");
+    if (!output) throw std::runtime_error("Cannot open static preparation bridge summary");
+    output << '{' << namespaceJson() << ",\"kind\":\"static-preparation-bridge\",\"complete\":true,"
+           << "\"root_name\":" << jsonString(graph.name)
+           << ",\"producer_version\":" << jsonString(GSIM_VERSION)
+           << ",\"pass_instance\":" << jsonString(pass.instance)
+           << ",\"before_stage\":" << jsonString(pass.beforeStage)
+           << ",\"after_stage\":" << jsonString(pass.afterStage)
+           << ",\"before_snapshot_id\":" << jsonString(sessionId + "-before")
+           << ",\"after_snapshot_id\":" << jsonString(sessionId + "-after")
+           << ",\"nodeIdentityStable\":true,\"newNodeCount\":0,\"deletedNodeCount\":0,\"renamedNodeCount\":0"
+           << ",\"beforeNodeCount\":" << before.nodes.size() << ",\"afterNodeCount\":" << after.nodes.size()
+           << ",\"connectionsRemoved\":" << removed << ",\"connectionsAdded\":" << added
+           << ",\"dce_before_snapshot_is_independent\":true";
+    if (!inputSha256.empty()) output << ",\"input_identity\":{\"sha256\":" << jsonString(inputSha256) << '}';
+    output << "}\n";
+    output.close();
+    checkFile(output);
     finished = true;
   }
 
@@ -531,13 +762,20 @@ struct SemanticNodeExchange::Impl {
 };
 
 SemanticNodeExchange::SemanticNodeExchange(graph& graph, const std::string& directory,
-    const std::string& mode, const std::string& inputSha256) :
-    impl(std::make_unique<Impl>(graph, directory, mode, inputSha256)) {}
+    const std::string& mode, const std::string& inputSha256, const SemanticNodeExchangePass& pass) :
+    impl(std::make_unique<Impl>(graph, directory, mode, inputSha256, pass)) {}
 SemanticNodeExchange::~SemanticNodeExchange() = default;
 void SemanticNodeExchange::touch(Node* node, const char* reason) { impl->touch(node, reason); }
 void SemanticNodeExchange::split(Node* parent, const std::vector<Node*>& members, const char* reason) {
   impl->split(parent, members, reason);
 }
-void SemanticNodeExchange::commitSplitArray() { impl->commitSplitArray(); }
-void SemanticNodeExchange::finishSplitArray() { impl->finishSplitArray(); }
+void SemanticNodeExchange::erase(Node* node, const char* reason) { impl->erase(node, reason); }
+void SemanticNodeExchange::retain(Node* node, const char* reason, Node* dependency) {
+  impl->retain(node, reason, dependency);
+}
+void SemanticNodeExchange::commitPass() { impl->commitPass(); }
+void SemanticNodeExchange::finishPass() { impl->finishPass(); }
+void SemanticNodeExchange::finishPreparation() { impl->finishPreparation(); }
+void SemanticNodeExchange::commitSplitArray() { commitPass(); }
+void SemanticNodeExchange::finishSplitArray() { finishPass(); }
 void SemanticNodeExchange::finishSnapshot(const std::string& stage) { impl->finishSnapshot(stage); }

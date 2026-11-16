@@ -21,6 +21,8 @@ struct Config {
   std::string SemanticNodeExchangePath;
   std::string SemanticNodeExchangeMode = "trace";
   std::string SemanticNodeExchangeStage = "SplitArray";
+  std::string SemanticNodeExchangePass = "splitArray";
+  std::string TimingOutput;
   int SuperNodeMaxSize;
   uint32_t cppMaxSizeKB;
   std::string sep_module;

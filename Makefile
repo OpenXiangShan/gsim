@@ -338,6 +338,35 @@ test-semantic-node-exchange: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/semantic-node-ex
 	$(GSIM_BIN) --semantic-node-exchange="$(SEMANTIC_EXCHANGE_TEST_OUTPUT)/snapshot-after" \
 		--semantic-node-exchange-mode=snapshot --stop-after-stage=SplitArray test/node-evolution.fir
 
+DCE_EXCHANGE_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/dce-semantic-node-exchange
+DCE_EXCHANGE_TEST_OBJECTS :=
+$(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/dce-semantic-node-exchange.o,test/dce-semantic-node-exchange.cpp,$(CXXFLAGS),DCE_EXCHANGE_TEST_OBJECTS,$(PARSER_GEN_HEADER)))
+-include $(DCE_EXCHANGE_TEST_OBJECTS:.o=.d)
+$(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/dce-semantic-node-exchange,$(filter-out $(GSIM_BUILD_DIR)/src/main.o,$(GSIM_OBJS)) $(DCE_EXCHANGE_TEST_OBJECTS),$(CXXFLAGS) -lgmp))
+.PHONY: test-dce-semantic-node-exchange
+test-dce-semantic-node-exchange: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/dce-semantic-node-exchange
+	@mkdir -p "$(DCE_EXCHANGE_TEST_OUTPUT)/plain"
+	$(GSIM_BUILD_DIR)/test/dce-semantic-node-exchange "$(DCE_EXCHANGE_TEST_OUTPUT)/synthetic"
+	$(GSIM_BIN) --dir="$(DCE_EXCHANGE_TEST_OUTPUT)/pipeline" \
+		--semantic-node-exchange="$(DCE_EXCHANGE_TEST_OUTPUT)/pipeline" --semantic-node-exchange-pass=pipeline \
+		--timing-output="$(DCE_EXCHANGE_TEST_OUTPUT)/pipeline-timing.jsonl" \
+		--trace-input-sha256="$$(sha256sum test/dce-node-boundaries.fir | cut -d ' ' -f1)" \
+		--dump-json --dump-assign-tree --dump-stages=SplitArray,InferAllWidth,RemoveDeadNodes0 \
+		--stop-after-stage=RemoveDeadNodes0 test/dce-node-boundaries.fir
+	$(GSIM_BIN) --dir="$(DCE_EXCHANGE_TEST_OUTPUT)/plain" \
+		--timing-output="$(DCE_EXCHANGE_TEST_OUTPUT)/plain-timing.jsonl" \
+		--dump-json --dump-assign-tree --dump-stages=SplitArray,InferAllWidth,RemoveDeadNodes0 \
+		--stop-after-stage=RemoveDeadNodes0 test/dce-node-boundaries.fir
+	$(GSIM_BIN) --semantic-node-exchange="$(DCE_EXCHANGE_TEST_OUTPUT)/dce" --semantic-node-exchange-pass=dce \
+		--stop-after-stage=RemoveDeadNodes test/dce-node-boundaries.fir
+	$(GSIM_BIN) --semantic-node-exchange="$(DCE_EXCHANGE_TEST_OUTPUT)/snapshot-before" \
+		--semantic-node-exchange-mode=snapshot --semantic-node-exchange-stage=InferAllWidth \
+		--stop-after-stage=InferAllWidth test/dce-node-boundaries.fir
+	$(GSIM_BIN) --semantic-node-exchange="$(DCE_EXCHANGE_TEST_OUTPUT)/snapshot-after" \
+		--semantic-node-exchange-mode=snapshot --semantic-node-exchange-stage=RemoveDeadNodes0 \
+		--stop-after-stage=RemoveDeadNodes0 test/dce-node-boundaries.fir
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_dce_semantic_node_exchange.py --work "$(DCE_EXCHANGE_TEST_OUTPUT)"
+
 .PHONY: test-expression-inventory
 test-expression-inventory: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/dump-expression-synthetic
 	@mkdir -p "$(EXPRESSION_DUMP_TEST_OUTPUT)/without-sidecar"
