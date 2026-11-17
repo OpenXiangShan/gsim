@@ -11,6 +11,8 @@
 #include "common.h"
 #include "splitNode.h"
 
+bool reserveGeneratedSignalName(const std::string& name, Node* node);
+
 #define NODE_REF first
 #define NODE_UPDATE second
 /* refer & update segment */
@@ -39,7 +41,22 @@ NodeComponent* spaceComp(int width) {
   return comp;
 }
 /* split node according to seg */
-void createSplittedNode(Node* node, std::set<int>& cuts) {
+static Node* createBitSlice(graph& circuit, Node* parent, int high, int low) {
+  const std::string suffix = format("$%d_%d", high, low);
+  const std::string preferred = parent->name + suffix;
+  Node* member = parent->dup(parent->type, preferred);
+  while (!reserveGeneratedSignalName(member->name, member)) member->name += "_0";
+  member->appendIdentitySuffix(suffix + member->name.substr(preferred.size()));
+  member->width = high - low + 1;
+  member->clock = parent->clock;
+  member->asReset = parent->asReset;
+  member->regSplit = parent->regSplit;
+  member->super = new SuperNode(member);
+  circuit.bitSliceSources.push_back({parent, member, high, low});
+  return member;
+}
+
+void createSplittedNode(graph& circuit, Node* node, std::set<int>& cuts) {
   splittedNodesSeg[node] = std::vector<std::pair<Node*, int>>();
   splittedNodesSeg[node].resize(node->width);
   if (node->type == NODE_REG_SRC) {
@@ -51,12 +68,8 @@ void createSplittedNode(Node* node, std::set<int>& cuts) {
     Node* splittedNode = nullptr;
     /* allocate component & update cut */
     if (node->type == NODE_REG_SRC) {
-      Node* newSrcNode = node->dup(node->type, node->name + format("$%d_%d", hi, lo));
-      newSrcNode->width = hi - lo + 1;
-      newSrcNode->super = new SuperNode(newSrcNode);
-      Node* newDstNode = node->dup(node->getDst()->type, node->getDst()->name + format("$%d_%d", hi, lo));
-      newDstNode->width = hi - lo + 1;
-      newDstNode->super = new SuperNode(newDstNode);
+      Node* newSrcNode = createBitSlice(circuit, node, hi, lo);
+      Node* newDstNode = createBitSlice(circuit, node->getDst(), hi, lo);
       newSrcNode->bindReg(newDstNode);
       componentMap[newDstNode] = new NodeComponent();
       componentMap[newDstNode]->addElementAll(new NodeElement(ELE_SPACE));
@@ -66,9 +79,7 @@ void createSplittedNode(Node* node, std::set<int>& cuts) {
       nodeSegments[newSrcNode] = std::make_pair(new Segments(newSrcNode->width), new Segments(newSrcNode->width));
       splittedNode = newSrcNode;
     } else {
-      splittedNode = node->dup(node->type, node->name + format("$%d_%d", hi, lo));
-      splittedNode->width = hi - lo + 1;
-      splittedNode->super = new SuperNode(splittedNode);
+      splittedNode = createBitSlice(circuit, node, hi, lo);
       componentMap[splittedNode] = new NodeComponent();
       componentMap[splittedNode]->addElementAll(new NodeElement(ELE_SPACE));
       nodeSegments[splittedNode] = std::make_pair(new Segments(splittedNode->width), new Segments(splittedNode->width));
@@ -811,7 +822,7 @@ void graph::splitNodes() {
       // printf("splitNode %s %p (type %d, width %d)\n", node->name.c_str(), node, node->type, node->width);
       // for (int cut : nodeCuts) printf("%d ", cut);
       // printf("\n");
-      createSplittedNode(node, nodeCuts);
+      createSplittedNode(*this, node, nodeCuts);
       for (Node* n : splittedNodesSet[node]) {
         addReInfer(n);
       }
@@ -832,7 +843,6 @@ void graph::splitNodes() {
   /* update assignTree*/
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
-      if (member->width == 0) continue;
       for (ExpTree* tree : member->assignTree) tree->updateWithSplittedNode();
       if (member->resetTree) member->resetTree->updateWithSplittedNode();
     }

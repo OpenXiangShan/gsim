@@ -10,6 +10,7 @@
 #include "SemanticNodeExchange.h"
 #include <chrono>
 #include <iomanip>
+#include <optional>
 #include <stdexcept>
 
 #include <sstream>
@@ -57,6 +58,7 @@ Config::Config() {
   LogLevel = 0;
 }
 Config globalConfig;
+static std::optional<std::chrono::steady_clock::time_point> f32WindowStart;
 
 static std::set<std::string> parseStageList(const std::string& arg) {
   std::set<std::string> stages;
@@ -74,6 +76,27 @@ static inline bool shouldDumpStage(const std::string& name) {
 
 static inline bool shouldStopAfterStage(const std::string& name) {
   return !globalConfig.StopAfterStage.empty() && globalConfig.StopAfterStage == name;
+}
+
+static const char* postDceSnapshotPoint(const std::string& stage) {
+  if (stage == "RemoveDeadNodes0") return "P0";
+  if (stage == "ExprOpt") return "P1";
+  if (stage == "UsedBits") return "P2";
+  if (stage == "SplitNodes") return "P3";
+  if (stage == "RemoveDeadNodes1") return "P4";
+  return nullptr;
+}
+
+static SemanticNodeExchangePass snapshotPass(const std::string& stage) {
+  if (stage == "InferAllWidth" || stage == "RemoveDeadNodes0")
+    return {"removeDeadNodes", "RemoveDeadNodes#0", "InferAllWidth", "RemoveDeadNodes0", true};
+  if (stage == "ExprOpt") return {"exprOpt", "ExprOpt#0", "RemoveDeadNodes0", stage, false};
+  if (stage == "UsedBits") return {"usedBits", "UsedBits#0", "ExprOpt", stage, false};
+  if (stage == "SplitNodes" || stage == "AfterSplitNodes")
+    return {"splitNodes", "SplitNodes#0", "UsedBits", stage, false};
+  if (stage == "RemoveDeadNodes1")
+    return {"removeDeadNodes", "RemoveDeadNodes1#0", "SplitNodes", stage, true};
+  return {};
 }
 
 static void recordStageTiming(std::string stage, const char* scope, double wallSeconds) {
@@ -103,6 +126,12 @@ static void recordStageTiming(std::string stage, const char* scope, double wallS
 }
 
 static inline bool handleStageBoundary(graph* g, const std::string& name, int& dumpIdx) {
+  const auto boundaryEntry = std::chrono::steady_clock::now();
+  if (name == "RemoveDeadNodes1" && f32WindowStart) {
+    recordStageTiming("F32Window", "window",
+                      std::chrono::duration<double>(boundaryEntry - *f32WindowStart).count());
+    f32WindowStart.reset();
+  }
   const auto timingStart = std::chrono::steady_clock::now();
   static std::unique_ptr<SemanticNodeExchange> semanticExchange;
   static std::unique_ptr<SemanticNodeExchange> preparation;
@@ -115,11 +144,11 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
     const auto& hash = globalConfig.NodeEvolutionInputSha256;
     const bool pipeline = selection == "pipeline";
     if (globalConfig.SemanticNodeExchangeMode == "snapshot") {
-      if (globalConfig.SemanticNodeExchangeStage == stage) {
-        SemanticNodeExchangePass pass;
-        if (stage == "InferAllWidth" || stage == "RemoveDeadNodes0")
-          pass = {"removeDeadNodes", "RemoveDeadNodes#0", "InferAllWidth", "RemoveDeadNodes0", true};
-        SemanticNodeExchange snapshot(*g, directory, "snapshot", hash, pass);
+      const bool postDce = globalConfig.SemanticNodeExchangeStage == "F32";
+      const char* point = postDce ? postDceSnapshotPoint(stage) : nullptr;
+      if (point || globalConfig.SemanticNodeExchangeStage == stage) {
+        SemanticNodeExchange snapshot(*g, point ? directory + "/" + point : directory,
+                                      "snapshot", hash, snapshotPass(stage));
         snapshot.finishSnapshot(stage);
       }
     } else {
@@ -160,6 +189,8 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
     g->dump(std::to_string(dumpIdx ++) +
             (firstDce && globalConfig.DumpStages.count(stage) ? stage : name));
   recordStageTiming(stage, "boundary", std::chrono::duration<double>(std::chrono::steady_clock::now() - timingStart).count());
+  if (firstDce && globalConfig.StopAfterStage == "RemoveDeadNodes1")
+    f32WindowStart = std::chrono::steady_clock::now();
   return shouldStopAfterStage(name) || (firstDce && shouldStopAfterStage(stage));
 }
 
@@ -225,7 +256,7 @@ static void printUsage(const char* ProgName) {
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
             << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
-            << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), InferAllWidth, RemoveDeadNodes0.\n"
+            << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1; F32 writes P0-P4 and stops at RemoveDeadNodes1.\n"
             << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, or pipeline.\n"
             << "      --timing-output=PATH        Write monotonic pass/boundary wall-time JSONL.\n"
             << "      --dump-expressions=KINDS     Write faithful expression JSONL sidecars for source kinds.\n"
@@ -435,7 +466,13 @@ static char* parseCommandLine(int argc, char** argv) {
                   Assert(globalConfig.SemanticNodeExchangeStage == "Init" ||
                          globalConfig.SemanticNodeExchangeStage == "SplitArray" ||
                          globalConfig.SemanticNodeExchangeStage == "InferAllWidth" ||
-                         globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes0", "Invalid SemanticNode exchange stage %s", optarg);
+                         globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes0" ||
+                         globalConfig.SemanticNodeExchangeStage == "ExprOpt" ||
+                         globalConfig.SemanticNodeExchangeStage == "UsedBits" ||
+                         globalConfig.SemanticNodeExchangeStage == "SplitNodes" ||
+                         globalConfig.SemanticNodeExchangeStage == "AfterSplitNodes" ||
+                         globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes1" ||
+                         globalConfig.SemanticNodeExchangeStage == "F32", "Invalid SemanticNode exchange stage %s", optarg);
                   break;
                 case OPT_SEMANTIC_NODE_EXCHANGE_PASS:
                   globalConfig.SemanticNodeExchangePass = optarg;
@@ -500,6 +537,14 @@ int main(int argc, char** argv) {
   graph* g = NULL;
   static int dumpIdx = 0;
   const char *InputFileName = parseCommandLine(argc, argv);
+  if (globalConfig.SemanticNodeExchangeStage == "F32") {
+    Assert(globalConfig.SemanticNodeExchangeMode == "snapshot" &&
+           !globalConfig.SemanticNodeExchangePath.empty(),
+           "F32 capture requires snapshot mode and an exchange directory");
+    Assert(globalConfig.StopAfterStage.empty() || globalConfig.StopAfterStage == "RemoveDeadNodes1",
+           "F32 capture must stop at RemoveDeadNodes1");
+    globalConfig.StopAfterStage = "RemoveDeadNodes1";
+  }
 
   size_t size = 0, mapSize = 0;
   char *strbuf;

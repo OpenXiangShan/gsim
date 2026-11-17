@@ -339,6 +339,39 @@ test-semantic-node-exchange: $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/semantic-node-ex
 		--semantic-node-exchange-mode=snapshot --stop-after-stage=SplitArray test/node-evolution.fir
 
 DCE_EXCHANGE_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/dce-semantic-node-exchange
+
+POST_DCE_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/post-dce-semantic-nodes
+POST_DCE_CLOCK_EVIDENCE_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/post-dce-secondary-clock
+.PHONY: capture-post-dce-secondary-clock
+capture-post-dce-secondary-clock: $(GSIM_BIN)
+	@mkdir -p "$(POST_DCE_CLOCK_EVIDENCE_OUTPUT)"
+	$(GSIM_BIN) --dir="$(POST_DCE_CLOCK_EVIDENCE_OUTPUT)" \
+		--dump-json --dump-assign-tree --dump-stages=RemoveDeadNodes0 --stop-after-stage=RemoveDeadNodes0 \
+		--semantic-node-exchange="$(POST_DCE_CLOCK_EVIDENCE_OUTPUT)/exchange" \
+		--semantic-node-exchange-mode=snapshot --semantic-node-exchange-stage=RemoveDeadNodes0 \
+		test/post-dce-secondary-clock.fir
+
+POST_DCE_EXPR_OBJECTS :=
+$(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/post-dce-expr-opt.o,test/post-dce-expr-opt.cpp,$(CXXFLAGS),POST_DCE_EXPR_OBJECTS,$(PARSER_GEN_HEADER)))
+-include $(POST_DCE_EXPR_OBJECTS:.o=.d)
+$(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/post-dce-expr-opt,$(filter-out $(GSIM_BUILD_DIR)/src/main.o,$(GSIM_OBJS)) $(POST_DCE_EXPR_OBJECTS),$(CXXFLAGS) -lgmp))
+.PHONY: test-post-dce-expr-opt
+test-post-dce-expr-opt: $(GSIM_BUILD_DIR)/test/post-dce-expr-opt
+	@ulimit -c 0; $(GSIM_BUILD_DIR)/test/post-dce-expr-opt
+
+POST_DCE_TEST_OBJECTS :=
+$(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/post-dce-identity.o,test/post-dce-identity.cpp,$(CXXFLAGS),POST_DCE_TEST_OBJECTS,$(PARSER_GEN_HEADER)))
+-include $(POST_DCE_TEST_OBJECTS:.o=.d)
+$(eval $(call LD_TEMPLATE,$(GSIM_BUILD_DIR)/test/post-dce-identity,$(filter-out $(GSIM_BUILD_DIR)/src/main.o,$(GSIM_OBJS)) $(POST_DCE_TEST_OBJECTS),$(CXXFLAGS) -lgmp))
+.PHONY: test-post-dce-semantic-nodes
+test-post-dce-semantic-nodes: test-post-dce-expr-opt $(GSIM_BIN) $(GSIM_BUILD_DIR)/test/post-dce-identity
+	@mkdir -p "$(POST_DCE_TEST_OUTPUT)"
+	$(GSIM_BUILD_DIR)/test/post-dce-identity "$(POST_DCE_TEST_OUTPUT)/synthetic"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_post_dce_semantic_nodes.py \
+		--binary "$(abspath $(GSIM_BIN))" --fixture "$(abspath test/post-dce-semantic-nodes.fir)" \
+		--zero-fixture "$(abspath test/post-dce-zero-width.fir)" \
+		--work "$(abspath $(POST_DCE_TEST_OUTPUT))"
+
 DCE_EXCHANGE_TEST_OBJECTS :=
 $(eval $(call CXX_TEMPLATE,$(GSIM_BUILD_DIR)/test/dce-semantic-node-exchange.o,test/dce-semantic-node-exchange.cpp,$(CXXFLAGS),DCE_EXCHANGE_TEST_OBJECTS,$(PARSER_GEN_HEADER)))
 -include $(DCE_EXCHANGE_TEST_OBJECTS:.o=.d)

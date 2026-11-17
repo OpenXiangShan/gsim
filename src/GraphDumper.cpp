@@ -38,6 +38,24 @@ static std::vector<const Node*> collectGraphNodes(const graph* g) {
   return nodes;
 }
 
+static std::vector<const Node*> collectStructureNodes(const graph* g) {
+  std::vector<const Node*> nodes;
+  std::unordered_set<const Node*> visited;
+  const auto append = [&](const Node* node) {
+    if (node && node->type != NODE_MEMORY && node->status != DEAD_NODE && node->status != SPLITTED_NODE &&
+        visited.insert(node).second) nodes.push_back(node);
+  };
+  // Preserve the established dump order, then include live boundaries which
+  // need no scheduling. Export must not perform an implicit DCE.
+  for (const Node* node : collectGraphNodes(g)) append(node);
+  for (const Node* node : g->allNodes) append(node);
+  for (const Node* node : g->external) append(node);
+  for (const auto& [parent, members] : g->splitArraySources())
+    for (const Node* member : members) append(member);
+  for (const auto& slice : g->bitSliceSources) append(slice.member);
+  return nodes;
+}
+
 class GraphDumper {
  public:
   GraphDumper(std::ostream& os) : os(os) {}
@@ -361,9 +379,12 @@ class GraphJsonDumper {
  public:
   GraphJsonDumper(std::ostream& os) : os(os) {}
   void dump(const graph* g) {
-    const std::vector<const Node*> nodes = collectGraphNodes(g);
+    const std::vector<const Node*> nodes = collectStructureNodes(g);
     std::set<std::pair<std::string, std::string>> edges;
-    os << "{\n  \"semanticLineageVersion\": 1,\n  \"nodes\": [\n";
+    os << "{\n  \"semanticLineageVersion\": 1,\n"
+       << "  \"nodeStructureSchema\": \"gsim.node-structure.v1\",\n"
+       << "  \"nodeStructureComplete\": " << (globalConfig.DumpAssignTree ? "true" : "false")
+       << ",\n  \"assignmentOrder\": \"native-vector-order\",\n  \"nodes\": [\n";
     bool firstNode = true;
     for (const Node* node : nodes) {
       if (!firstNode) os << ",\n";
@@ -374,6 +395,7 @@ class GraphJsonDumper {
     os << "\n  ],\n  \"memoryInventoryComplete\": true,\n  \"memories\": [\n";
     bool firstMemory = true;
     for (const Node* memory : g->memory) {
+      if (memory->status == DEAD_NODE || memory->status == SPLITTED_NODE) continue;
       if (!firstMemory) os << ",\n";
       firstMemory = false;
       dumpNode(memory);
@@ -468,6 +490,15 @@ class GraphJsonDumper {
          << "\"status\": \"" << nodeStatusToStr(node->status) << "\", "
          << "\"width\": " << node->width << ", "
          << "\"sign\": " << node->sign << ", "
+         << "\"isClock\": " << (node->isClock ? "true" : "false") << ", "
+         << "\"reset\": " << static_cast<int>(node->reset) << ", "
+         << "\"asReset\": " << static_cast<int>(node->asReset) << ", "
+         << "\"regSplit\": " << (node->regSplit ? "true" : "false") << ", "
+         << "\"usedBit\": " << node->usedBit << ", "
+         << "\"order\": " << node->order << ", "
+         << "\"orderInSuper\": " << node->orderInSuper << ", "
+         << "\"clockId\": " << (node->clock ? node->clock->id : -1)
+         << ", \"extraInfo\": \"" << jsonEscape(node->extraInfo) << "\", "
          << "\"dimension\": [";
     for (size_t i = 0; i < node->dimension.size(); ++i) {
       if (i) os << ", ";
@@ -476,6 +507,8 @@ class GraphJsonDumper {
     os << "], "
          << "\"lineno\": " << node->lineno << ", "
          << "\"super\": " << (node->super ? node->super->id : -1);
+    os << ", \"memberIds\": ";
+    dumpMemberIds(node);
     if (node->type == NODE_MEMORY) {
       os << ", \"depth\": " << node->depth
          << ", \"readLatency\": " << node->rlatency
@@ -485,17 +518,19 @@ class GraphJsonDumper {
       dumpMemberIds(node);
     }
     if (node->type == NODE_EXT) {
-      os << ", \"externalDefname\": \"" << jsonEscape(node->extraInfo) << "\""
-         << ", \"memberIds\": ";
-      dumpMemberIds(node);
-      os << ", \"clockId\": " << (node->clock ? node->clock->id : -1);
+      os << ", \"externalDefname\": \"" << jsonEscape(node->extraInfo) << "\"";
       os << ", \"boundaryPortIds\": [";
       bool first = true;
       for (const Node* port : node->externalPorts) {
-        if (!port) continue;
         if (!first) os << ", ";
         first = false;
-        os << port->id;
+        dumpNodeId(port);
+      }
+      os << "], \"parameters\": [";
+      for (size_t index = 0; index < node->params.size(); ++index) {
+        if (index) os << ", ";
+        os << "{\"integer\": " << (node->params[index].first ? "true" : "false")
+           << ", \"value\": \"" << jsonEscape(node->params[index].second) << "\"}";
       }
       os << "]";
     }
@@ -515,6 +550,13 @@ class GraphJsonDumper {
     if (globalConfig.DumpAssignTree) {
       os << ", \"assignTrees\": ";
       dumpAssignTrees(node);
+      const std::pair<const char*, const ExpTree*> slots[] = {
+          {"valTree", node->valTree}, {"resetTree", node->resetTree},
+          {"resetCond", node->resetCond}, {"resetVal", node->resetVal}, {"memTree", node->memTree}};
+      for (const auto& [name, tree] : slots) {
+        os << ", \"" << name << "\": ";
+        dumpTree(tree);
+      }
     }
     os << "}";
   }
@@ -523,10 +565,9 @@ class GraphJsonDumper {
     os << "[";
     bool first = true;
     for (const Node* member : node->member) {
-      if (!member) continue;
       if (!first) os << ", ";
       first = false;
-      os << member->id;
+      dumpNodeId(member);
     }
     os << "]";
   }
@@ -535,12 +576,21 @@ class GraphJsonDumper {
     os << "[";
     bool firstTree = true;
     for (const ExpTree* tree : node->assignTree) {
-      if (!tree || !tree->getRoot()) continue;
       if (!firstTree) os << ", ";
       firstTree = false;
-      dumpSingleAssignTree(tree);
+      dumpTree(tree);
     }
     os << "]";
+  }
+
+  void dumpNodeId(const Node* node) {
+    if (node) os << node->id;
+    else os << "null";
+  }
+
+  void dumpTree(const ExpTree* tree) {
+    if (tree) dumpSingleAssignTree(tree);
+    else os << "null";
   }
 
   void dumpSingleAssignTree(const ExpTree* tree) {
@@ -579,32 +629,33 @@ class GraphJsonDumper {
       if (!firstNode) os << ",\n";
       firstNode = false;
       os << "      {\"id\": " << idMap[enode]
+         << ", \"nativeId\": " << enode->id
          << ", \"op\": \"" << opTypeToStr(enode->opType) << "\""
+         << ", \"opcode\": " << static_cast<int>(enode->opType)
          << ", \"width\": " << enode->width
          << ", \"sign\": " << (enode->sign ? 1 : 0)
          << ", \"isClock\": " << (enode->isClock ? 1 : 0)
-         << ", \"reset\": " << static_cast<int>(enode->reset);
+         << ", \"reset\": " << static_cast<int>(enode->reset)
+         << ", \"usedBit\": " << enode->usedBit << ", \"nodeId\": ";
+      dumpNodeId(enode->nodePtr);
+      os << ", \"memoryNodeId\": ";
+      dumpNodeId(enode->memoryNode);
       if (enode->nodePtr) {
         os << ", \"node\": \"" << jsonEscape(enode->nodePtr->name) << "\"";
       }
-      if (!enode->values.empty()) {
-        os << ", \"values\": [";
-        for (size_t i = 0; i < enode->values.size(); i ++) {
-          if (i) os << ", ";
-          os << enode->values[i];
-        }
-        os << "]";
+      os << ", \"values\": [";
+      for (size_t i = 0; i < enode->values.size(); i ++) {
+        if (i) os << ", ";
+        os << enode->values[i];
       }
-      if (!enode->strVal.empty()) {
-        os << ", \"strVal\": \"" << jsonEscape(enode->strVal) << "\"";
-      }
+      os << "], \"strVal\": \"" << jsonEscape(enode->strVal) << "\"";
       os << ", \"children\": [";
       bool firstChild = true;
       for (const ENode* child : enode->child) {
-        if (!child) continue;
         if (!firstChild) os << ", ";
         firstChild = false;
-        os << idMap[child];
+        if (child) os << idMap[child];
+        else os << "null";
       }
       os << "]}";
     }

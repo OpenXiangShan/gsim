@@ -35,6 +35,15 @@ struct SourceScope {
   std::vector<std::string> semanticPath;
 };
 
+// Native SplitNodes geometry. Parents remain available as retired history;
+// children have independent identities and may subsequently be deleted by DCE.
+struct BitSliceSource {
+  Node* parent;
+  Node* member;
+  int high;
+  int low;
+};
+
 class SemanticNodeExchange;
 
 class graph {
@@ -99,6 +108,7 @@ class graph {
   std::vector<SourceScope> sourceScopes;
   bool sourceReplacementInventoryComplete = false;
   std::vector<SourceReplacement> sourceReplacements;
+  std::vector<BitSliceSource> bitSliceSources;
   const std::map<Node*, std::vector<Node*>>& splitArraySources() const;
   std::vector<Node*> allNodes;
   std::vector<Node*> input;

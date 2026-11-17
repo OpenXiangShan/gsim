@@ -1,6 +1,7 @@
 #include "common.h"
 #include <stack>
 #include <tuple>
+#include <unordered_set>
 
 void fillEmptyWhen(ExpTree* newTree, ENode* oldNode);
 
@@ -21,11 +22,32 @@ void Node::invalidArrayOptimize() {
   for (ExpTree* tree : assignTree) fillEmptyWhen(tree, new ENode(OP_INVALID));
 }
 
-bool checkENodeEq(ENode* enode1, ENode* enode2);
 bool subTreeEq(ENode* enode1, ENode* enode2) {
-  if (!checkENodeEq(enode1, enode2)) return false;
-  for (size_t i = 0; i < enode1->getChildNum(); i ++) {
-    if (!subTreeEq(enode1->getChild(i), enode2->getChild(i))) return false;
+  using Pair = std::pair<ENode*, ENode*>;
+  struct Hash {
+    size_t operator()(const Pair& pair) const {
+      const size_t left = std::hash<ENode*>{}(pair.first);
+      const size_t right = std::hash<ENode*>{}(pair.second);
+      return left ^ (right + 0x9e3779b9u + (left << 6) + (left >> 2));
+    }
+  };
+  std::vector<Pair> pending{{enode1, enode2}};
+  std::unordered_set<Pair, Hash> visited;
+  while (!pending.empty()) {
+    const auto [left, right] = pending.back();
+    pending.pop_back();
+    if (left == right) continue;
+    if (!left || !right) return false;
+    // ExprOpt precedes alias analysis. Compare the actual native boundary and
+    // every functional field, rather than a later pass's representative map.
+    if (left->opType != right->opType || left->width != right->width ||
+        left->sign != right->sign || left->isClock != right->isClock ||
+        left->reset != right->reset || left->nodePtr != right->nodePtr ||
+        left->memoryNode != right->memoryNode || left->values != right->values ||
+        left->strVal != right->strVal || left->child.size() != right->child.size()) return false;
+    if (!visited.emplace(left, right).second) continue;
+    for (size_t index = 0; index < left->child.size(); ++index)
+      pending.emplace_back(left->child[index], right->child[index]);
   }
   return true;
 }
@@ -39,8 +61,9 @@ void ExpTree::treeOpt() {
     int idx;
     std::tie(top, parent, idx) = s.top();
     s.pop();
+    if (!top) continue;
     if (top->opType == OP_WHEN || top->opType == OP_MUX) {
-      if (subTreeEq(top->getChild(1), top->getChild(2))) {
+      if (top->getChild(1) && subTreeEq(top->getChild(1), top->getChild(2))) {
         if (parent) {
           parent->setChild(idx, top->getChild(1));
         } else {
@@ -67,8 +90,8 @@ void ExpTree::treeOpt() {
           setRoot(top->getChild(0));
         }
         s.push(std::make_tuple(top->getChild(0), parent, idx));
+        continue;
       }
-      continue;
     }
     /* width = 1 xor 0*/
     for (size_t i = 0; i < top->child.size(); i ++) {

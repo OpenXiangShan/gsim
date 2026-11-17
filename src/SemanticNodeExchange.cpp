@@ -19,13 +19,14 @@ constexpr const char* connectionKinds[] = {
 std::vector<Node*> liveNodes(graph& graph) {
   std::map<int, Node*> nodes;
   const auto add = [&](Node* node) {
-    if (node && node->status != DEAD_NODE) nodes.emplace(node->id, node);
+    if (node && node->status != DEAD_NODE && node->status != SPLITTED_NODE) nodes.emplace(node->id, node);
   };
   for (Node* node : graph.allNodes) add(node);
   for (Node* node : graph.memory) add(node);
   for (Node* node : graph.external) add(node);
   for (const auto& entry : graph.splitArraySources())
     for (Node* node : entry.second) add(node);
+  for (const auto& slice : graph.bitSliceSources) add(slice.member);
   std::vector<Node*> result;
   for (const auto& entry : nodes) result.push_back(entry.second);
   return result;
@@ -230,6 +231,28 @@ std::string pathJson(const SemanticNodeDefinition& node) {
   return node.path.empty() ? "null" : jsonArray(node.path, jsonString);
 }
 
+const char* nativeKind(NodeType type) {
+  switch (type) {
+    case NODE_INVALID: return "NODE_INVALID";
+    case NODE_REG_SRC: return "NODE_REG_SRC";
+    case NODE_REG_DST: return "NODE_REG_DST";
+    case NODE_SPECIAL: return "NODE_SPECIAL";
+    case NODE_INP: return "NODE_INP";
+    case NODE_OUT: return "NODE_OUT";
+    case NODE_MEMORY: return "NODE_MEMORY";
+    case NODE_READER: return "NODE_READER";
+    case NODE_WRITER: return "NODE_WRITER";
+    case NODE_READWRITER: return "NODE_READWRITER";
+    case NODE_INFER: return "NODE_INFER";
+    case NODE_OTHERS: return "NODE_OTHERS";
+    case NODE_REG_RESET: return "NODE_REG_RESET";
+    case NODE_EXT_IN: return "NODE_EXT_IN";
+    case NODE_EXT_OUT: return "NODE_EXT_OUT";
+    case NODE_EXT: return "NODE_EXT";
+    default: return "NODE_UNKNOWN";
+  }
+}
+
 std::string nodeJson(const SemanticNodeDefinition& node) {
   return "{\"node_id\":" + std::to_string(node.id) + ",\"name_path_json\":" + pathJson(node) +
          ",\"native_name\":" + jsonString(node.name) + '}';
@@ -390,8 +413,8 @@ struct SemanticNodeExchange::Impl {
       if (!connectionIds.count(edge)) connectionIds.emplace(edge, nextConnectionId++);
   }
 
-  std::string namespaceJson() const {
-    return "\"schema\":\"semantic-node-exchange.v1\",\"engine\":\"gsim\",\"run_id\":" +
+  std::string namespaceJson(const char* schema = "semantic-node-exchange.v1") const {
+    return "\"schema\":" + jsonString(schema) + ",\"engine\":\"gsim\",\"run_id\":" +
         jsonString(runId) + ",\"graph_id\":" + jsonString(graph.name) +
         ",\"exchange_session_id\":" + jsonString(sessionId);
   }
@@ -434,6 +457,43 @@ struct SemanticNodeExchange::Impl {
                 << ",\"connectionCoverage\":" << coverageJson(snapshot) << "}\n";
     connections.close();
     checkFile(connections);
+
+    // Typed data and producer-recorded geometry are versioned sidecars. Keep
+    // the established public Node identity/connection table schema unchanged.
+    std::ofstream details(directory / (prefix + "node-details.tsv"));
+    if (!details) throw std::runtime_error("Cannot open native Node detail sidecar");
+    details << "#meta\t{" << metadata << ",\"detail_schema\":\"gsim.node-details.v1\",\"table\":\"node-details\"}\n"
+            << "node_id\tnative_kind\twidth\tsigned\tshape_json\tclock_node_id\tstate_pair_node_id\tnative_status\tused_width\tassignment_count\n";
+    size_t detailCount = 0;
+    for (Node* node : liveNodes(graph)) {
+      if (!snapshot.nodes.count(node->id)) continue;
+      details << node->id << '\t' << nativeKind(node->type) << '\t' << node->width << '\t'
+              << (node->sign ? "true" : "false") << '\t' << integers(node->dimension) << '\t'
+              << (node->clock ? std::to_string(node->clock->id) : "\\N") << '\t'
+              << (node->regNext ? std::to_string(node->regNext->id) : "\\N") << '\t'
+              << static_cast<int>(node->status) << '\t' << node->usedBit << '\t'
+              << node->assignTree.size() << '\n';
+      ++detailCount;
+    }
+    if (detailCount != snapshot.nodes.size())
+      throw std::logic_error("Native Node detail sidecar does not cover the snapshot");
+    details << "#footer\t{\"complete\":true,\"rowCount\":" << detailCount << "}\n";
+    details.close();
+    checkFile(details);
+
+    std::ofstream slices(directory / (prefix + "bit-slices.tsv"));
+    if (!slices) throw std::runtime_error("Cannot open native bit slice sidecar");
+    slices << "#meta\t{" << namespaceJson("semantic-node-bit-slices.v1")
+           << metadata.substr(namespaceJson().size()) << ",\"session_id\":" << jsonString(sessionId)
+           << ",\"table\":\"bit-slices\"}\n"
+           << "before_node_id\tafter_node_id\tlow\twidth\n";
+    for (const auto& slice : graph.bitSliceSources) {
+      slices << slice.parent->id << '\t' << slice.member->id << '\t' << slice.low << '\t'
+             << slice.high - slice.low + 1 << '\n';
+    }
+    slices << "#footer\t{\"complete\":true,\"rowCount\":" << graph.bitSliceSources.size() << "}\n";
+    slices.close();
+    checkFile(slices);
   }
 
   void touch(Node* node, const char* reason) {
