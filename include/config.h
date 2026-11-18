@@ -23,6 +23,9 @@ struct Config {
   std::string SemanticNodeExchangeStage = "SplitArray";
   std::string SemanticNodeExchangePass = "splitArray";
   std::string TimingOutput;
+  std::string StageEvents;
+  std::string RunId;
+  unsigned F33Batch = 1;
   int SuperNodeMaxSize;
   uint32_t cppMaxSizeKB;
   std::string sep_module;

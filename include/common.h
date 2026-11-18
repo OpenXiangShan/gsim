@@ -21,7 +21,9 @@
 #include <gmp.h>
 #include <cstdarg>
 
+#ifndef NR_THREAD
 #define NR_THREAD 10
+#endif
 #define ORDERED_TOPO_SORT
 // #define PERF
 

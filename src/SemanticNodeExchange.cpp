@@ -817,6 +817,43 @@ struct SemanticNodeExchange::Impl {
     const auto actual = SemanticNodeSnapshot::capture(graph);
     assignConnectionIds(actual);
     writeSnapshot(actual, "", stage, sessionId + "-snapshot");
+    if (globalConfig.SemanticNodeExchangeStage == "F33") {
+      // ConstantAnalysis removes constants from execution membership while
+      // retaining their source catalog entries. Export the distinction without
+      // changing the established public inventory or F32 snapshots.
+      std::unordered_set<Node*> execution, storage, external, inputs, outputs;
+      for (SuperNode* super : graph.sortedSuper)
+        for (Node* node : super->member) execution.insert(node);
+      storage.insert(graph.memory.begin(), graph.memory.end());
+      external.insert(graph.external.begin(), graph.external.end());
+      inputs.insert(graph.input.begin(), graph.input.end());
+      outputs.insert(graph.output.begin(), graph.output.end());
+      std::ofstream membership(directory / "execution-membership.tsv");
+      if (!membership) throw std::runtime_error("Cannot open F33 execution membership");
+      membership << "#meta\t{" << namespaceJson() << ",\"snapshot_id\":"
+                 << jsonString(sessionId + "-snapshot") << ",\"stage\":" << jsonString(stage)
+                 << ",\"table\":\"execution-membership\",\"detail_schema\":\"gsim.f33.membership.v1\"}\n"
+                 << "node_id\tclassification\tnative_status\texecution_member\tstorage\texternal\tinput\toutput\n";
+      size_t count = 0, active = 0, constants = 0, catalog = 0;
+      for (Node* node : liveNodes(graph)) {
+        const bool executing = execution.count(node) || storage.count(node) || external.count(node);
+        const char* classification;
+        if (executing) { classification = "active_computation"; ++active; }
+        else if (node->status == CONSTANT_NODE) { classification = "inline_constant_source"; ++constants; }
+        else { classification = "source_catalog"; ++catalog; }
+        membership << node->id << '\t' << classification << '\t' << static_cast<int>(node->status)
+                   << '\t' << execution.count(node) << '\t' << storage.count(node)
+                   << '\t' << external.count(node) << '\t' << inputs.count(node)
+                   << '\t' << outputs.count(node) << '\n';
+        ++count;
+      }
+      membership << "#footer\t{\"complete\":true,\"rowCount\":" << count
+                 << ",\"activeComputation\":" << active << ",\"inlineConstantSource\":" << constants
+                 << ",\"sourceCatalog\":" << catalog << "}\n";
+      membership.close();
+      checkFile(membership);
+      if (count != actual.nodes.size()) throw std::logic_error("F33 membership inventory mismatch");
+    }
     finished = true;
   }
 };
