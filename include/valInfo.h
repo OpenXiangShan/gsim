@@ -24,6 +24,7 @@ public:
   mpz_t consVal;
   int width = 0;
   bool sign = 0;
+  int possibleOneWidth = -1;  // -1 means no bound on the highest possibly set bit.
   int typeWidth = 0;
   int consLength = 0;
   int beg = -1;
@@ -82,6 +83,7 @@ public:
     ret->width = width;
     ret->typeWidth = typeWidth;
     ret->sign = sign;
+    ret->possibleOneWidth = possibleOneWidth;
     ret->consLength = consLength;
     mpz_set(ret->assignmentCons, assignmentCons);
     ret->sameConstant = sameConstant;

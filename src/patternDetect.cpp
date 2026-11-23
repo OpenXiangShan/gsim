@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <string>
 #include "common.h"
+#include "SemanticNodeExchange.h"
 /* detect and optimize some specific patterns */
 /* behind constantAnalysis */
 /* pattern 1:
@@ -21,7 +22,7 @@ static ENode* isDshlOne(ENode* enode) {
 static bool isBitsOne(ENode* enode) {
   return (enode->opType == OP_BITS && enode->values[0] == enode->values[1]);
 }
-bool checkPattern1(Node* node) {
+static bool checkPattern1(Node* node, SemanticNodeExchange* trace) {
   if (node->isArray() || node->type != NODE_OTHERS || node->assignTree.size() != 1) return false;
   ENode* root = node->assignTree[0]->getRoot();
   ENode* shiftENode = isDshlOne(root);
@@ -38,10 +39,14 @@ bool checkPattern1(Node* node) {
     eq->addChild(shiftENode->dup());
     eq->addChild(intENode);
     ExpTree* newTree = new ExpTree(eq, new ENode(next));
+    if (trace) trace->rewrite(next, "one_hot_bit_test", next->assignTree[0]->getRoot(), eq);
     next->assignTree.clear();
     next->assignTree.push_back(newTree);
   }
-  if (ret) node->status = DEAD_NODE;
+  if (ret) {
+    if (trace) trace->retire(node, "one_hot_consumers_rewritten");
+    node->status = DEAD_NODE;
+  }
   return ret;
 }
 
@@ -63,7 +68,7 @@ static void BITS_mpz(mpz_t rop, const mpz_t op, size_t high_bit, size_t low_bit)
     mpz_clear(mask);
 }
 
-bool checkPattern2(Node *node) {
+static bool checkPattern2(Node *node, SemanticNodeExchange* trace) {
     if (node->isArray() || node->type != NODE_OTHERS || node->assignTree.size() != 1) return false;
     ENode *root = node->assignTree[0]->getRoot();
     ENode *equalNode = root->opType == OP_EQ ? root : nullptr;
@@ -110,6 +115,11 @@ bool checkPattern2(Node *node) {
           reqNode->addChild(rsignal->dup());
           reqNode->addChild(allocIntEnode(rwidth, std::string(mpz_get_str(nullptr, 10, constant2))));
         
+          if (trace) {
+            trace->foldExpression(node, "split_constant_comparison", root, OP_AND);
+            trace->rewrite(node, "split_constant_comparison", catNode, leqNode, root, 0);
+            trace->rewrite(node, "split_constant_comparison", equalNode->getChild(1), reqNode, root, 1);
+          }
           root->opType = OP_AND;
           root->child.clear();
           root->addChild(leqNode);
@@ -122,16 +132,18 @@ bool checkPattern2(Node *node) {
 }
 
 void graph::patternDetect() {
+  auto* trace = semanticNodeExchange;
   int num1 = 0;
   int num2 = 0;
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
-      num2 += checkPattern2(member);
-      num1 += checkPattern1(member);
+      num2 += checkPattern2(member, trace);
+      num1 += checkPattern1(member, trace);
     }
   }
   removeNodesNoConnect(DEAD_NODE);
   reconnectAll();
+  if (trace) trace->commitPass();
   printf("[patternDetect] find %d pattern1\n", num1);
   printf("[patternDetect] find %d pattern2\n", num2);
 }

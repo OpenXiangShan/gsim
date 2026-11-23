@@ -1,4 +1,5 @@
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <stack>
 #include <queue>
 
@@ -224,6 +225,7 @@ void Node::inferWidth() {
 
 
 void graph::inferAllWidth() {
+  auto* trace = semanticNodeExchange;
   std::priority_queue<Node*, std::vector<Node*>, ordercmp> reinferNodes;
   std::set<Node*> uniqueNodes;
   std::set<Node*> fixedWidth;
@@ -259,12 +261,14 @@ void graph::inferAllWidth() {
     if (fixedWidth.find(node) == fixedWidth.end()) node->width = -1;
     node->clearWidth();
     node->inferWidth();
+    if (trace) trace->nodeProperty(node, "infer_node_width", prevWidth, node->width);
     if (prevWidth != node->width) {
       addRecomputeNext(node);
       if (node->type == NODE_REG_DST) addRecompute(node->getSrc());
     }
 
     if (node->type == NODE_WRITER && node->width > node->parent->width) {
+      if (trace) trace->nodeProperty(node->parent, "infer_memory_width", node->parent->width, node->width);
       node->parent->width = node->width;
       for (Node* port : node->parent->member) {
         if (port->type == NODE_READER) {
@@ -279,8 +283,10 @@ void graph::inferAllWidth() {
           int srcWidth = node->width;
           int dstWidth = node->getDst()->width;
           if (node->width > node->getDst()->width) {
+            if (trace) trace->nodeProperty(node->getDst(), "equalize_register_width", dstWidth, srcWidth);
             node->getDst()->width = node->width;
           } else if (node->getDst()->width > node->width) {
+            if (trace) trace->nodeProperty(node, "equalize_register_width", srcWidth, dstWidth);
             node->width = node->getDst()->width;
           }
           if (srcWidth != node->width) {
@@ -295,9 +301,10 @@ void graph::inferAllWidth() {
     for (Node* node : super->member) {
       if (node->resetTree) node->resetTree->getRoot()->inferWidth();
       node->updateHeadTail();
-      node->updateTreeWithNewWIdth();
+      node->updateTreeWithNewWIdth(trace);
     }
   }
+  if (trace) trace->commitPass();
 }
 
 void Node::updateHeadTail() {

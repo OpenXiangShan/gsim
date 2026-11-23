@@ -10,6 +10,7 @@
 std::string format(const char *fmt, ...);
 
 class NodeComponent;
+class SemanticNodeExchange;
 class StmtTree;
 
 enum NodeType{
@@ -346,7 +347,7 @@ class Node {
   uint64_t keyHash();
   NodeComponent* inferComponent();
   NodeComponent* reInferComponent();
-  void updateTreeWithNewWIdth();
+  void updateTreeWithNewWIdth(SemanticNodeExchange* trace = nullptr);
   int repOpCount();
   void updateIsRoot();
   void updateHeadTail();

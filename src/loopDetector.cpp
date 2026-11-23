@@ -5,6 +5,7 @@
 #include <stack>
 #include <map>
 #include "common.h"
+#include "SemanticNodeExchange.h"
 
 #define NOT_VISIT 0
 #define EXPANDED 1
@@ -52,6 +53,7 @@ void graph::detectLoop() {
     }
   }
   std::cout << "NO Loop!\n";
+  if (semanticNodeExchange) semanticNodeExchange->commitPass();
 }
 
 void graph::detectSortedSuperLoop() {

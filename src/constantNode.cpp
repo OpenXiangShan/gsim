@@ -13,6 +13,7 @@
 #include <fstream>
 
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include "graph.h"
 #include "opFuncs.h"
 
@@ -25,6 +26,22 @@ bool allOnes(mpz_t& val, int width);
 
 static std::map<Node*, valInfo*> consMap;
 static std::map<ENode*, valInfo*> consEMap;
+
+static int possibleOneWidth(ENode* node) {
+  const valInfo* info = consEMap.at(node);
+  if (info->status == VAL_CONSTANT && mpz_sgn(info->consVal) >= 0) {
+    if (mpz_sgn(info->consVal) == 0) return 0;
+    return std::min(static_cast<size_t>(node->width), mpz_sizeinbase(info->consVal, 2));
+  }
+  if (node->sign || info->sign || info->possibleOneWidth < 0) return node->width;
+  return std::min(node->width, info->possibleOneWidth);
+}
+
+static void propagateZeroHighBits(valInfo* result, int bound) {
+  if (result->sign || bound >= result->width) return;
+  result->possibleOneWidth = std::max(0, bound);
+  if (bound <= 0) result->setConstantByStr("0");
+}
 
 struct computeOrder {
   bool operator()(Node* n1, Node* n2) {
@@ -389,6 +406,10 @@ valInfo* ENode::consCat(bool isLvalue) {
     if (sign) TODO();
     u_cat(ret->consVal, ChildCons(0, consVal), ChildCons(0, width), ChildCons(1, consVal), ChildCons(1, width));
     ret->updateConsVal();
+  } else if (!sign) {
+    const int highWidth = possibleOneWidth(getChild(0));
+    const int lowWidth = highWidth ? Child(1, width) : possibleOneWidth(getChild(1));
+    propagateZeroHighBits(ret, highWidth + lowWidth);
   }
   return ret;
 }
@@ -523,6 +544,8 @@ valInfo* ENode::consShr(bool isLvalue) {
   if (ChildCons(0, status) == VAL_CONSTANT) {
     (sign ? s_shr : u_shr)(ret->consVal, ChildCons(0, consVal), ChildCons(0, width), values[0]);  // n(values[0]) == width
     ret->updateConsVal();
+  } else if (!sign && !Child(0, sign)) {
+    propagateZeroHighBits(ret, possibleOneWidth(getChild(0)) - values[0]);
   }
   return ret;
 }
@@ -568,6 +591,8 @@ valInfo* ENode::consBits(bool isLvalue) {
     ret->updateConsVal();
   } else if (lo >= Child(0, width) || lo >= ChildCons(0, width)) {
     ret->setConstantByStr("0");
+  } else {
+    propagateZeroHighBits(ret, possibleOneWidth(getChild(0)) - lo);
   }
   return ret;
 }
@@ -675,7 +700,22 @@ valInfo* ENode::computeConstant(Node* node, bool isLvalue) {
     if (nodePtr->isArray()) {
       int beg, end;
       std::tie(beg, end) = getIdx(nodePtr);
-      ret = nodePtr->computeConstant()->dup(beg, end);
+      valInfo* array = nodePtr->computeConstant();
+      if (!isLvalue && beg >= 0 && beg == end && child.size() == nodePtr->dimension.size() &&
+          std::equal(child.begin(), child.end(), nodePtr->dimension.begin(),
+                     [](const ENode* index, int size) {
+                       return index->values[0] >= 0 && index->values[0] < size;
+                     })) {
+        const valInfo* member = array->getMemberInfo(beg);
+        if (member && member->status == VAL_CONSTANT) {
+          ret = new valInfo(width, sign);
+          mpz_set(ret->consVal, member->consVal);
+          ret->updateConsVal();
+          consEMap[this] = ret;
+          return ret;
+        }
+      }
+      ret = array->dup(beg, end);
       ret->beg = beg;
       ret->end = end;
     } else {
@@ -778,7 +818,6 @@ static void recomputeAllNodes() {
 void Node::recomputeConstant() {
   if (consMap.find(this) == consMap.end()) return;
   valInfo* prevVal = consMap[this];
-  std::vector<valInfo*> prevArrayVal (consMap[this]->memberInfo);
   consMap.erase(this);
   for (ExpTree* tree : assignTree) clearConsEMap(tree);
   if (resetTree) clearConsEMap(resetTree);
@@ -786,6 +825,9 @@ void Node::recomputeConstant() {
   computeConstant();
   bool recomputeNext = false;
   if (consMap[this]->status != prevVal->status) {
+    recomputeNext = true;
+  }
+  if (consMap[this]->possibleOneWidth != prevVal->possibleOneWidth) {
     recomputeNext = true;
   }
   if (consMap[this]->status == VAL_CONSTANT && prevVal->status == VAL_CONSTANT) {
@@ -797,24 +839,24 @@ void Node::recomputeConstant() {
       (consMap[this]->sameConstant && mpz_cmp(consMap[this]->assignmentCons, prevVal->assignmentCons) != 0)) {
     recomputeNext = true;
   }
-  for (size_t i = 0; i < prevArrayVal.size(); i ++) {
-    if ((!prevArrayVal[i] && consMap[this]->memberInfo[i]) || (prevArrayVal[i] && !consMap[this]->memberInfo[i])) {
-      recomputeNext = true;
-      break;
-    }
-    if (prevArrayVal[i] && consMap[this]->memberInfo[i] && prevArrayVal[i]->status != consMap[this]->memberInfo[i]->status) {
-      recomputeNext = true;
-      break;
-    }
+  const auto& previousMembers = prevVal->memberInfo;
+  const auto& currentMembers = consMap[this]->memberInfo;
+  if (previousMembers.size() != currentMembers.size() ||
+      !std::equal(previousMembers.begin(), previousMembers.end(), currentMembers.begin(),
+                  [](const valInfo* previous, const valInfo* current) {
+                    if (!previous || !current) return previous == current;
+                    return previous->status == current->status &&
+                           (current->status != VAL_CONSTANT ||
+                            mpz_cmp(current->consVal, previous->consVal) == 0);
+                  })) {
+    recomputeNext = true;
   }
-  if (recomputeNext) {
-    if (type == NODE_REG_DST) addRecompute(getSrc());
-    else {
-      for (Node* nextNode : next) {
-        addRecompute(nextNode);
-      }
-
-    }
+  if (type == NODE_REG_DST) {
+    // A resolved condition can turn a dynamic next-state expression into
+    // a self-reference without changing the cached value status.
+    addRecompute(getSrc());
+  } else if (recomputeNext) {
+    for (Node* nextNode : next) addRecompute(nextNode);
   }
 }
 
@@ -950,17 +992,52 @@ void graph::constantMemory() {
     if (recomputeQueue.empty()) break;
     recomputeAllNodes();
     memory.erase(
-      std::remove_if(memory.begin(), memory.end(), [](const Node* n){ return n->status == CONSTANT_NODE; }),
+      std::remove_if(memory.begin(), memory.end(), [this](Node* n){
+        if (n->status != CONSTANT_NODE) return false;
+        if (semanticNodeExchange) {
+          char* literal = mpz_get_str(nullptr, 10, consMap.at(n)->consVal);
+          semanticNodeExchange->lowerConstant(n, "constant_memory", literal);
+          free(literal);
+        }
+        return true;
+      }),
         memory.end()
     );
   }
   printf("[constantNode] find %d constant memories\n", num);
 }
 
+static bool holdsRegister(ENode* root, const Node* source) {
+  if (!root) return false;
+  if (root->getNode()) {
+    return root->getNode() == source && root->getChildNum() == 0 &&
+           root->width == source->width && root->sign == source->sign;
+  }
+  if (root->opType != OP_WHEN && root->opType != OP_MUX) return false;
+  const auto* condition = consEMap.at(root->getChild(0));
+  if (condition->status == VAL_CONSTANT)
+    return holdsRegister(root->getChild(mpz_sgn(condition->consVal) == 0 ? 2 : 1), source);
+  return holdsRegister(root->getChild(1), source) && holdsRegister(root->getChild(2), source);
+}
+
 valInfo* Node::computeRegConstant() {
   valInfo* resetInfo = resetTree ? resetTree->getRoot()->computeConstant(this, false) : nullptr;
   Assert(assignTree.size() == 1, "invalid update tree for reg %s\n", name.c_str());
   valInfo* updateInfo = assignTree.back()->getRoot()->computeConstant(this, false);
+  auto* dst = getDst();
+  if (!isArray() && resetInfo && resetInfo->status != VAL_EMPTY &&
+      dst->assignTree.size() == 1 && resetTree->getRoot()->opType == OP_RESET) {
+    auto* resetValue = resetTree->getRoot()->getChild(1);
+    const auto* initial = consEMap.at(resetValue);
+    if (initial->status == VAL_CONSTANT && holdsRegister(dst->assignTree.front()->getRoot(), this)) {
+      auto* constant = new valInfo(width, sign);
+      mpz_set(constant->consVal, initial->consVal);
+      constant->updateConsVal();
+      status = dst->status = CONSTANT_NODE;
+      consMap[this] = consMap[dst] = constant;
+      return constant;
+    }
+  }
   if (resetInfo && resetInfo->status == VAL_CONSTANT) {
     status = CONSTANT_NODE;
     consMap[this] = resetInfo;
@@ -1165,7 +1242,7 @@ static bool enodeConstant(ENode* enode) {
   return consEMap.find(enode) != consEMap.end() && consEMap[enode]->status == VAL_CONSTANT;
 }
 
-void ExpTree::removeConstant(const char* ownerName) {
+void ExpTree::removeConstant(const char* ownerName, SemanticNodeExchange* trace, Node* owner) {
   auto logChange = [&](const char* reason, const ENode* target, int line) {
     if (globalConfig.LogLevel > 1) {
       fprintf(stderr, "[RemoveConstant] %s: %s (op=%d width=%d line=%d)\n",
@@ -1188,32 +1265,42 @@ void ExpTree::removeConstant(const char* ownerName) {
     if (enodeConstant(top)) {
       logChange("fold enode to constant", top, __LINE__);
       if (parent && parent->opType == OP_INDEX) {
+          auto indexValue = mpz_get_ui(consEMap[top]->consVal);
+          if (trace) trace->foldExpression(owner, "constant_index", parent, OP_INDEX_INT,
+                                          std::to_string(indexValue).c_str());
           Assert(parent->child.size() == 1, "opIndex with child %ld\n", top->child.size());
           parent->opType = OP_INDEX_INT;
-          parent->values.push_back(mpz_get_ui(consEMap[top]->consVal));
+          parent->values.push_back(indexValue);
           parent->child.clear();
           continue;
       } else {
+        std::string literal = mpz_get_str(NULL, 10, consEMap[top]->consVal);
+        if (trace && (top->opType != OP_INT || top->strVal != literal ||
+                      top->sign != consEMap[top]->sign || !top->child.empty() || top->nodePtr))
+          trace->foldExpression(owner, "fold_expression_to_constant", top, OP_INT, literal.c_str());
         top->nodePtr = nullptr;
         top->opType = OP_INT;
         top->child.clear();
         top->sign = consEMap[top]->sign;
-        top->strVal = mpz_get_str(NULL, 10, consEMap[top]->consVal);
+        top->strVal = std::move(literal);
       }
     } else if ((top->opType == OP_MUX || top->opType == OP_WHEN) && enodeConstant(top->getChild(0))) {
       valInfo* condInfo = consEMap[top->getChild(0)];
       bool condZero = condInfo && condInfo->status == VAL_CONSTANT && (mpz_cmp_ui(condInfo->consVal, 0) == 0);
       logChange(condZero ? "prune mux/when with const 0 cond" : "prune mux/when with const non-zero cond", top, __LINE__);
       valInfo* info = consEMap[top->getChild(0)];
-      if (mpz_cmp_ui(info->consVal, 0) == 0) updateNewChild(parent, top->getChild(2), idx);
-      else updateNewChild(parent, top->getChild(1), idx);
+      ENode* replacement = top->getChild(mpz_cmp_ui(info->consVal, 0) == 0 ? 2 : 1);
+      if (trace) trace->rewrite(owner, "constant_mux_condition", top, replacement, parent, idx);
+      updateNewChild(parent, replacement, idx);
       remove = true;
     } else if (top->opType == OP_WHEN && (enodePtr = whenChildInvalid(top))) {
       logChange("prune when with invalid child", top, __LINE__);
+      if (trace) trace->rewrite(owner, "invalid_when_arm", top, enodePtr, parent, idx);
       updateNewChild(parent, enodePtr, idx);
       remove = true;
     } else if ((top->opType == OP_MUX || top->opType == OP_WHEN) && top->width == 1 && isConsNoZero(top->getChild(1)) && isConsZero(top->getChild(2))) {
       logChange("prune mux/when with true/false constant branches", top, __LINE__);
+      if (trace) trace->rewrite(owner, "boolean_mux_arms", top, top->getChild(0), parent, idx);
       updateNewChild(parent, top->getChild(0), idx);
       remove = true;
     } else if (top->opType == OP_OR && (isConsZero(top->getChild(0)) || isConsZero(top->getChild(1)))) {
@@ -1226,6 +1313,7 @@ void ExpTree::removeConstant(const char* ownerName) {
           newChild->width = top->width;
           newChild->addChild(top->getChild(1));
         }
+        if (trace) trace->rewrite(owner, "or_with_zero", top, newChild, parent, idx);
         updateNewChild(parent, newChild, idx);
       } else {
         ENode* newChild = top->getChild(0);
@@ -1235,16 +1323,19 @@ void ExpTree::removeConstant(const char* ownerName) {
           newChild->width = top->width;
           newChild->addChild(top->getChild(0));
         }
+        if (trace) trace->rewrite(owner, "or_with_zero", top, newChild, parent, idx);
         updateNewChild(parent, newChild, idx);
       }
       remove = true;
     } else if (top->opType == OP_AND) {
       if (enodeConstant(top->getChild(0)) && top->getChild(0)->width == top->getChild(1)->width && allOnes(consEMap[top->getChild(0)]->consVal, top->getChild(0)->width)) {
         logChange("simplify and with all-ones lhs", top, __LINE__);
+        if (trace) trace->rewrite(owner, "and_with_all_ones", top, top->getChild(1), parent, idx);
         updateNewChild(parent, top->getChild(1), idx);
         remove = true;
       } else if (enodeConstant(top->getChild(1)) && top->getChild(0)->width == top->getChild(1)->width && allOnes(consEMap[top->getChild(1)]->consVal, top->getChild(1)->width)) {
         logChange("simplify and with all-ones rhs", top, __LINE__);
+        if (trace) trace->rewrite(owner, "and_with_all_ones", top, top->getChild(0), parent, idx);
         updateNewChild(parent, top->getChild(0), idx);
         remove = true;
       }
@@ -1262,6 +1353,7 @@ void ExpTree::removeConstant(const char* ownerName) {
 }
 
 void graph::constantAnalysis() {
+  auto* trace = semanticNodeExchange;
   for (SuperNode* super : sortedSuper) {
     for (Node* n : super->member) {
       consMap[n] = new valInfo(n->width, n->sign);
@@ -1291,6 +1383,7 @@ void graph::constantAnalysis() {
         }
         member->assignTree.clear();
         ENode* enode = allocIntEnode(member->width, mpz_get_str(NULL, 10, member->computeInfo->consVal), member->sign);
+        if (trace) trace->lowerConstant(member, "constant_node", enode->strVal.c_str());
         enode->computeInfo = member->computeInfo;
         member->assignTree.push_back(new ExpTree(enode, member));
         if (member->type == NODE_SPECIAL) { // set to NODE_OTHERS to enable removeDeadNode
@@ -1310,6 +1403,7 @@ void graph::constantAnalysis() {
                   member->name.c_str(), i, member->assignTree.size(), info->status, info->sameConstant, info->width, __LINE__);
         }
         if (info->status == VAL_EMPTY) {
+          if (trace) trace->rewrite(member, "empty_assignment", tree->getRoot(), nullptr);
           if (globalConfig.LogLevel > 1) {
             fprintf(stderr, "[ConstantAnalysis] %s assignTree[%zu/%zu] removed (VAL_EMPTY, line=%d)\n",
                     member->name.c_str(), i, member->assignTree.size(), __LINE__);
@@ -1327,6 +1421,7 @@ void graph::constantAnalysis() {
             fprintf(stderr, "[ConstantAnalysis] %s assignTree[%zu/%zu] replaced with filler (status=%d line=%d)\n",
                     member->name.c_str(), i, member->assignTree.size(), info->status, __LINE__);
           }
+          if (trace) trace->rewrite(member, "propagate_assignment_into_when", tree->getRoot(), enode);
           fillEmptyWhen(member->assignTree[i+1], enode);
           member->assignTree.erase(member->assignTree.begin() + i);
           i --;
@@ -1335,7 +1430,7 @@ void graph::constantAnalysis() {
             fprintf(stderr, "[ConstantAnalysis] %s assignTree[%zu/%zu] keep tree and fold constants (status=%d sameConst=%d line=%d)\n",
                     member->name.c_str(), i, member->assignTree.size(), info->status, info->sameConstant, __LINE__);
           }
-          tree->removeConstant(member->name.c_str());
+          tree->removeConstant(member->name.c_str(), trace, member);
         }
       }
       member->assignTree.erase(
@@ -1345,7 +1440,7 @@ void graph::constantAnalysis() {
       );
       if (member->resetTree) {
         std::string resetTag = member->name + ".reset";
-        member->resetTree->removeConstant(resetTag.c_str());
+        member->resetTree->removeConstant(resetTag.c_str(), trace, member);
       }
     }
   }
@@ -1375,6 +1470,7 @@ void graph::constantAnalysis() {
   );
 
   reconnectAll();
+  if (trace) trace->commitPass();
 
   size_t optimizeNodes = countNodes();
   printf("[constantNode] find %d constantNodes (total %ld)\n", consNum, optimizeNodes);

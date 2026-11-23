@@ -36,6 +36,49 @@ Snapshot mode writes only `nodes.tsv` and `connections.tsv`. Its stage can be
 `Init` or `SplitArray` (default). `--trace-input-sha256` optionally supplies a
 caller-verified source identity to either export mode.
 
+To export the native transactions through the fourth dead-node elimination:
+
+```sh
+gsim --semantic-node-exchange=ptmp/pipeline \
+  --semantic-node-exchange-pass=pipeline \
+  --stop-after-stage=RemoveDeadNodes3 input.fir
+```
+
+| Directory | After stage |
+| --- | --- |
+| `split` | `SplitArray` |
+| `detect-loop` | `DetectLoop` |
+| `topo-sort` | `TopoSort` |
+| `infer-width` | `InferAllWidth` |
+| `dce` | `RemoveDeadNodes0` |
+| `expr-opt` | `ExprOpt` |
+| `used-bits` | `UsedBits` |
+| `split-nodes` | `SplitNodes` |
+| `dce-1` | `RemoveDeadNodes1` |
+| `constant-analysis` | `ConstantAnalysis` |
+| `dce-2` | `RemoveDeadNodes2` |
+| `alias-analysis` | `AliasAnalysis` |
+| `pattern-detect` | `PatternDetect` |
+| `common-expr` | `CommonExpr` |
+| `dce-3` | `RemoveDeadNodes3` |
+
+Each directory has its own before and after inventories and replay journal.
+Supply an after-stage name to `--semantic-node-exchange-pass` to export only
+that pass. The legacy `dce` selector and pipeline also export the preparation
+bridge from `SplitArray` to `InferAllWidth`. The GSIM Node inventory begins
+after `Init`, which converts the FIRRTL AST to a graph.
+
+The newly traced rewrite stages write `native-mutations.jsonl` beside their
+journals. Its header binds the pass and both snapshot IDs. Rows have sequential
+`seq`, `action`, `reason` and `node_id` fields. Depending on the action, a row
+carries the actual replacement expression, representative ID, bit slice
+geometry, constant literal, or property change. An expression reference
+identifies the native ENode and its optional referenced Node. The footer records
+completion and the mutation count. DetectLoop validates dependency cycles and
+TopoSort schedules SuperNodes, so both have empty public Node mutation streams.
+Constant materialization records the value while preserving the source catalog
+identity used by the public inventory.
+
 Connections come from active assign/reset expression Node references and left
 hand side index reads. The destination leaf itself is excluded. Direct clock
 references contribute dependencies. The actual register pair supplies next to

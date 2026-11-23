@@ -3,6 +3,7 @@
 */
 
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <stack>
 #include <map>
 
@@ -40,5 +41,6 @@ void graph::topoSort() {
   sortedSuper.insert(sortedSuper.end(), potentialRegs.begin(), potentialRegs.end());
   /* order sortedSuper */
   orderAllNodes();
+  if (semanticNodeExchange) semanticNodeExchange->commitPass();
 }
 

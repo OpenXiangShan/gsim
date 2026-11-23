@@ -1,4 +1,5 @@
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <stack>
 #include <tuple>
 #include <utility>
@@ -104,7 +105,11 @@ void ENode::updateWidth() {
   width = usedBit;
 }
 /* add extention/bits for nodePtr when enode->width != nodePtr->width*/
-void ExpTree::updateWithNewWidth() {
+void ExpTree::updateWithNewWidth(SemanticNodeExchange* trace, Node* owner) {
+  const auto setOperand = [&](ENode* parent, int slot, ENode* child) {
+    if (trace) trace->rewrite(owner, "normalize_operand_width", parent->getChild(slot), child, parent, slot);
+    parent->setChild(slot, child);
+  };
   std::stack<std::pair<ENode*, ENode*>> s;
   s.push(std::make_pair(getRoot(), nullptr));
   while (!s.empty()) {
@@ -230,7 +235,7 @@ void ExpTree::updateWithNewWidth() {
               newENode->addVal(maxWidth);
             }
             newENode->addChild(top->getChild(0));
-            top->setChild(0, newENode);
+            setOperand(top, 0, newENode);
           }
           if (maxWidth != top->getChild(1)->width) {
             ENode* newENode = nullptr;
@@ -245,7 +250,7 @@ void ExpTree::updateWithNewWidth() {
               newENode->addVal(maxWidth);
             }
             newENode->addChild(top->getChild(1));
-            top->setChild(1, newENode);
+            setOperand(top, 1, newENode);
           }
           break;
         }
@@ -256,7 +261,7 @@ void ExpTree::updateWithNewWidth() {
             pad->sign = top->getChild(0)->sign;
             pad->addVal(top->width);
             pad->addChild(top->getChild(0));
-            top->setChild(0, pad);
+            setOperand(top, 0, pad);
           }
           if (top->getChild(1)->width < top->width) {
             ENode* pad = new ENode(OP_PAD);
@@ -264,7 +269,7 @@ void ExpTree::updateWithNewWidth() {
             pad->sign = top->getChild(1)->sign;
             pad->addVal(top->width);
             pad->addChild(top->getChild(1));
-            top->setChild(1, pad);
+            setOperand(top, 1, pad);
           }
           break;
         case OP_MUX:
@@ -274,24 +279,27 @@ void ExpTree::updateWithNewWidth() {
             pad->sign = top->getChild(1)->sign;
             pad->addVal(top->width);
             pad->addChild(top->getChild(1));
-            top->setChild(1, pad);
+            setOperand(top, 1, pad);
           } else if (top->getChild(1)->width < top->getChild(2)->width) {
             ENode* pad = new ENode(OP_PAD);
             pad->width = top->width;
             pad->sign = top->getChild(2)->sign;
             pad->addVal(top->width);
             pad->addChild(top->getChild(2));
-            top->setChild(2, pad);
+            setOperand(top, 2, pad);
           }
         default:
           break;
       }
     }
     if (remove) {
-      if (!parent) setRoot(newChild);
+      if (!parent) {
+        if (trace) trace->rewrite(owner, "normalize_expression_width", top, newChild);
+        setRoot(newChild);
+      }
       else {
         for (size_t i = 0; i < parent->getChildNum(); i ++) {
-          if (parent->getChild(i) == top) parent->setChild(i, newChild);
+          if (parent->getChild(i) == top) setOperand(parent, i, newChild);
         }
       }
       s.push(std::make_pair(newChild, parent));

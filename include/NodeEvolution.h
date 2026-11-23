@@ -19,6 +19,8 @@ class NodeEvolutionTrace {
   void event(const char* action, const char* reason,
              const std::vector<Node*>& before, const std::vector<Node*>& after,
              const std::string& geometry = "");
+  void migration(const Node* from, const Node* representative, const char* reason,
+                 const std::string& replacementExpression);
   void finish();
 
  private:
@@ -43,6 +45,7 @@ class NodeEvolutionTrace {
   size_t afterCount = 0;
   size_t eventCount = 0;
   size_t mutationCount = 0;
+  size_t migrationCount = 0;
   State state = State::BeforeInventory;
   void check();
   void requireState(State expected, const char* operation);

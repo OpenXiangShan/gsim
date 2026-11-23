@@ -4,6 +4,7 @@
 */
 
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <map>
 #include <stack>
 #include <set>
@@ -147,6 +148,7 @@ void Node::passWidthToPrev() {
 }
 
 void graph::usedBits() {
+  auto* trace = semanticNodeExchange;
   std::set<Node*> visitedNodes;
   /* add all sink nodes in topological order */
   for (Node* special : specialNodes) checkNodes.push_back(special);
@@ -200,25 +202,30 @@ void graph::usedBits() {
   int updateNum = 0;
   for (Node* node : visitedNodes) {
     updateNum += node->usedBit != node->width;
+    if (trace) trace->nodeProperty(node, "limit_node_to_used_bits", node->width, node->usedBit);
     node->width = node->usedBit;
     for (ExpTree* tree : node->assignTree) tree->getRoot()->updateWidth();
     if (node->resetTree) node->resetTree->getRoot()->updateWidth();
   }
 
-  for (Node* mem : memory) mem->width = mem->usedBit;
-  for (SuperNode* super : sortedSuper) {
-    for (Node* node : super->member) node->updateTreeWithNewWIdth();
+  for (Node* mem : memory) {
+    if (trace) trace->nodeProperty(mem, "limit_memory_to_used_bits", mem->width, mem->usedBit);
+    mem->width = mem->usedBit;
   }
+  for (SuperNode* super : sortedSuper) {
+    for (Node* node : super->member) node->updateTreeWithNewWIdth(trace);
+  }
+  if (trace) trace->commitPass();
   printf("[usedBits] update %d nodes, total %ld nodes\n", updateNum, countNodes());
 }
 
-void Node::updateTreeWithNewWIdth() {
+void Node::updateTreeWithNewWIdth(SemanticNodeExchange* trace) {
   /* add ops to match tree width */
-  for (ExpTree* tree : assignTree) tree->updateWithNewWidth();
-  if (resetTree) resetTree->updateWithNewWidth();
+  for (ExpTree* tree : assignTree) tree->updateWithNewWidth(trace, this);
+  if (resetTree) resetTree->updateWithNewWidth(trace, this);
 
   for (ExpTree* tree : assignTree) {
-    tree->matchWidth(width);
+    tree->matchWidth(width, trace, this);
   }
-  if (resetTree) resetTree->matchWidth(width);
+  if (resetTree) resetTree->matchWidth(width, trace, this);
 }

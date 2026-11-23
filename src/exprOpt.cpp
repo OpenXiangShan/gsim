@@ -1,4 +1,5 @@
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <stack>
 #include <tuple>
 #include <unordered_set>
@@ -52,7 +53,7 @@ bool subTreeEq(ENode* enode1, ENode* enode2) {
   return true;
 }
 
-void ExpTree::treeOpt() {
+void ExpTree::treeOpt(SemanticNodeExchange* trace, Node* owner) {
   std::stack<std::tuple<ENode*, ENode*, int>> s;
   s.push(std::make_tuple(getRoot(), nullptr, -1));
 
@@ -64,6 +65,7 @@ void ExpTree::treeOpt() {
     if (!top) continue;
     if (top->opType == OP_WHEN || top->opType == OP_MUX) {
       if (top->getChild(1) && subTreeEq(top->getChild(1), top->getChild(2))) {
+        if (trace) trace->rewrite(owner, "equal_mux_arms", top, top->getChild(1), parent, idx);
         if (parent) {
           parent->setChild(idx, top->getChild(1));
         } else {
@@ -74,6 +76,7 @@ void ExpTree::treeOpt() {
       }
     }
     if (top->opType == OP_ASASYNCRESET) {
+      if (trace) trace->rewrite(owner, "remove_as_async_reset", top, top->getChild(0), parent, idx);
       if (parent) {
         parent->setChild(idx, top->getChild(0));
       } else {
@@ -84,6 +87,7 @@ void ExpTree::treeOpt() {
     }
     if (top->opType == OP_ASSINT || top->opType == OP_ASUINT) {
       if (top->getChild(0)->sign == top->sign && top->getChild(0)->width == top->width) {
+        if (trace) trace->rewrite(owner, "remove_redundant_cast", top, top->getChild(0), parent, idx);
         if (parent) {
           parent->setChild(idx, top->getChild(0));
         } else {
@@ -101,19 +105,22 @@ void ExpTree::treeOpt() {
 }
 
 void graph::exprOpt() {
+  auto* trace = semanticNodeExchange;
   for (SuperNode* super : sortedSuper) {
     if (super->superType != SUPER_VALID) continue;
     for (Node* node : super->member) {
       if (node->width == 0) {
+        if (trace) trace->lowerConstant(node, "zero_width_constant", "0");
         node->assignTree.clear();
         ENode* enodeInt = allocIntEnode(0, "0");
         node->assignTree.push_back(new ExpTree(enodeInt, node));
         continue;
       }
-      for (ExpTree* tree : node->assignTree) tree->treeOpt();
-      if (node->resetTree) node->resetTree->treeOpt();
+      for (ExpTree* tree : node->assignTree) tree->treeOpt(trace, node);
+      if (node->resetTree) node->resetTree->treeOpt(trace, node);
     }
   }
 
   reconnectAll();
+  if (trace) trace->commitPass();
 }

@@ -202,7 +202,7 @@ static std::string nodeTypeToStr(NodeType t) {
   }
 }
 
-static const char* opTypeToStr(OPType t) {
+const char* nativeExpressionOpName(OPType t) {
   switch (t) {
     case OP_EMPTY: return "OP_EMPTY";
     case OP_MUX: return "OP_MUX";
@@ -630,7 +630,7 @@ class GraphJsonDumper {
       firstNode = false;
       os << "      {\"id\": " << idMap[enode]
          << ", \"nativeId\": " << enode->id
-         << ", \"op\": \"" << opTypeToStr(enode->opType) << "\""
+         << ", \"op\": \"" << nativeExpressionOpName(enode->opType) << "\""
          << ", \"opcode\": " << static_cast<int>(enode->opType)
          << ", \"width\": " << enode->width
          << ", \"sign\": " << (enode->sign ? 1 : 0)
@@ -949,7 +949,7 @@ class ExpressionJsonlDumper {
       if (i) os << ',';
       const ENode* expression = expressions[i];
       os << "{\"id\":" << i << ",\"nativeId\":" << expression->id
-         << ",\"op\":\"" << opTypeToStr(expression->opType) << "\",\"opcode\":" << static_cast<int>(expression->opType)
+         << ",\"op\":\"" << nativeExpressionOpName(expression->opType) << "\",\"opcode\":" << static_cast<int>(expression->opType)
          << ",\"width\":" << expression->width << ",\"sign\":" << (expression->sign ? "true" : "false")
          << ",\"isClock\":" << (expression->isClock ? "true" : "false")
          << ",\"reset\":" << static_cast<int>(expression->reset) << ",\"usedBit\":" << expression->usedBit
@@ -1095,7 +1095,7 @@ class GraphStatsJsonDumper {
           nodeRefCount ++;
           nodeRefTargetTypes[nodeTypeToStr(cur->nodePtr->type)] ++;
         } else {
-          enodeOps[opTypeToStr(cur->opType)] ++;
+          enodeOps[nativeExpressionOpName(cur->opType)] ++;
           if (cur->opType == OP_INT) intConstCount ++;
         }
         for (const ENode* child : cur->child) stack.push(child);

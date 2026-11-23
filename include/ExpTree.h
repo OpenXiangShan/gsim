@@ -5,6 +5,7 @@
 #define EXPTREE_H
 
 class Node;
+class SemanticNodeExchange;
 class valInfo;
 class NodeComponent;
 
@@ -78,6 +79,8 @@ enum OPType {
   OP_STMT_WHEN,
   OP_STMT_NODE
 };
+
+const char* nativeExpressionOpName(OPType type);
 
 class ENode {
 private:
@@ -289,11 +292,11 @@ public:
     }
     void display(int depth = 1);
     /* used in alias */
-    void replace(std::map<Node*, ENode*>& aliasMap);
+    bool replace(const std::map<Node*, ENode*>& aliasMap, SemanticNodeExchange* trace, Node* owner);
     /* used in mergeRegister */
     void replace(Node* oldNode, ENode* newENode);
     /* used in commonExpr */
-    void replace(std::map<Node*, Node*>& aliasMap);
+    void replace(std::map<Node*, Node*>& aliasMap, SemanticNodeExchange* trace, Node* owner);
     /* used in splitNodes */
     void replaceAndUpdateWidth(Node* oldNode, Node* newNode);
     void replace(Node* oldNode, Node* newNode);
@@ -303,17 +306,17 @@ public:
       return getRoot()->opType == OP_INVALID;
     }
     bool isConstant();
-    void removeConstant(const char* ownerName = nullptr);
+    void removeConstant(const char* ownerName, SemanticNodeExchange* trace, Node* owner);
     void removeDummyDim(std::map<Node*, std::vector<int>>& arrayMap, std::set<ENode*>& visited);
     uint64_t keyHash();
     void removeSelfAssignMent(Node* node);
-    void matchWidth(int width);
+    void matchWidth(int width, SemanticNodeExchange* trace = nullptr, Node* owner = nullptr);
     void when2mux(int width);
-    void updateWithNewWidth();
+    void updateWithNewWidth(SemanticNodeExchange* trace = nullptr, Node* owner = nullptr);
     void updateNewChild(ENode* parent, ENode* child, int idx);
-    void treeOpt();
+    void treeOpt(SemanticNodeExchange* trace = nullptr, Node* owner = nullptr);
     void getRelyNodes(std::set<Node*>& allNodes);
-    void updateWithSplittedNode();
+    void updateWithSplittedNode(SemanticNodeExchange* trace, Node* owner);
     void clearComponent();
     bool updateWithSplittedArray(Node* node, Node* array, std::vector<Node*>& arrayMember);
     bool isReadTree();

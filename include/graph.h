@@ -132,6 +132,7 @@ class graph {
   }
   void detectLoop();
   void topoSort();
+  void aliasAnalysis();
   void instsGenerator();
   void cppEmitter();
   void usedBits();
@@ -139,7 +140,6 @@ class graph {
   void traversalNoTree();
   void splitArray();
   void removeDeadNodes();
-  void aliasAnalysis();
   size_t countNodes();
   void removeEmptySuper();
   void removeNodes(NodeStatus status);

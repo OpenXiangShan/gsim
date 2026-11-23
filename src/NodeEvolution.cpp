@@ -481,6 +481,23 @@ void NodeEvolutionTrace::event(const char* action, const char* reason,
   steps.push_back(std::move(step));
 }
 
+void NodeEvolutionTrace::migration(const Node* from, const Node* representative,
+    const char* reason, const std::string& replacementExpression) {
+  requireState(State::Events, "migrations require the before inventory and must precede the after inventory");
+  if (!from || !reason || !*reason) throw std::invalid_argument("Invalid native alias migration evidence");
+  out << "{\"record\":\"migration\",\"seq\":" << ++migrationCount
+      << ",\"reason\":\"" << escape(reason) << "\",\"from\":";
+  reference(out, from);
+  out << ",\"to\":";
+  if (representative) reference(out, representative);
+  else out << "null";
+  out << ",\"fromName\":\"" << escape(from->name) << "\",\"toName\":";
+  if (representative) out << "\"" << escape(representative->name) << "\"";
+  else out << "null";
+  out << ",\"replacementExpression\":" << replacementExpression << "}\n";
+  check();
+}
+
 void NodeEvolutionTrace::finish() {
   requireState(State::AfterInventory, "finish requires both inventories and can only be called once");
   std::vector<size_t> parent(steps.size());
@@ -581,7 +598,8 @@ void NodeEvolutionTrace::finish() {
   }
   out << "{\"record\":\"footer\",\"complete\":true,\"beforeCount\":" << beforeCount
       << ",\"afterCount\":" << afterCount << ",\"eventCount\":" << eventCount
-      << ",\"mutationCount\":" << mutationCount << ",\"replayComplete\":true}\n";
+      << ",\"migrationCount\":" << migrationCount << ",\"mutationCount\":" << mutationCount
+      << ",\"replayComplete\":true}\n";
   out.flush();
   check();
   state = State::Finished;

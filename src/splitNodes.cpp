@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include "splitNode.h"
 
 bool reserveGeneratedSignalName(const std::string& name, Node* node);
@@ -53,6 +54,8 @@ static Node* createBitSlice(graph& circuit, Node* parent, int high, int low) {
   member->regSplit = parent->regSplit;
   member->super = new SuperNode(member);
   circuit.bitSliceSources.push_back({parent, member, high, low});
+  if (circuit.semanticNodeExchange)
+    circuit.semanticNodeExchange->bitSlice(parent, member, low, member->width);
   return member;
 }
 
@@ -702,7 +705,7 @@ ENode* constructRootFromComponent(NodeComponent* comp) {
   return newRoot;
 }
 
-void ExpTree::updateWithSplittedNode() {
+void ExpTree::updateWithSplittedNode(SemanticNodeExchange* trace, Node* owner) {
   std::stack<std::tuple<ENode*, ENode*, int>> s;
   s.push(std::make_tuple(getRoot(), nullptr, -1));
   if (getlval() && getlval()->child.size() != 0) {
@@ -721,6 +724,7 @@ void ExpTree::updateWithSplittedNode() {
       ENode* replaceENode = nullptr;
 
       replaceENode = constructRootFromComponent(componentEMap[top]);
+      if (trace) trace->rewrite(owner, "rebuild_split_operand", top, replaceENode, parent, idx);
       if (parent) {
         parent->setChild(idx, replaceENode);
       } else setRoot(replaceENode);
@@ -762,6 +766,7 @@ void getCut(Node* node, std::set<int>& cuts, Segments* seg1, Segments* seg2) {
 }
 
 void graph::splitNodes() {
+  auto* trace = semanticNodeExchange;
   int num = 0;
   /* initialize nodeSegments */
   for (SuperNode* super : sortedSuper) {
@@ -843,13 +848,13 @@ void graph::splitNodes() {
   /* update assignTree*/
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
-      for (ExpTree* tree : member->assignTree) tree->updateWithSplittedNode();
-      if (member->resetTree) member->resetTree->updateWithSplittedNode();
+      for (ExpTree* tree : member->assignTree) tree->updateWithSplittedNode(trace, member);
+      if (member->resetTree) member->resetTree->updateWithSplittedNode(trace, member);
     }
   }
   for (Node* node : allSplittedNodes) {
-    for (ExpTree* tree : node->assignTree) tree->updateWithSplittedNode();
-    if (node->resetTree) node->resetTree->updateWithSplittedNode();
+    for (ExpTree* tree : node->assignTree) tree->updateWithSplittedNode(trace, node);
+    if (node->resetTree) node->resetTree->updateWithSplittedNode(trace, node);
   }
 
 /* update superNodes, replace reg by splitted regs */
@@ -891,6 +896,7 @@ void graph::splitNodes() {
   }
 
   reconnectAll();
+  if (trace) trace->commitPass();
 
   printf("[splitNode] update %d nodes (total %ld)\n", num, countNodes());
   printf("[splitNode] split %ld nodes (total %ld)\n", splittedNodesSeg.size(), countNodes());

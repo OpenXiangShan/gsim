@@ -53,7 +53,9 @@ void graph::removeDeadNodes() {
     if (visited.find(node) == visited.end()) {
       s.push(node);
       visited.insert(node);
-      if (trace) trace->retain(node, reason, dependency);
+      if (trace && trace->hasBeforeNode(node)) {
+        trace->retain(node, reason, dependency && trace->hasBeforeNode(dependency) ? dependency : nullptr);
+      }
     }
   };
   for (Node* outNode : output) add(outNode, "observable_output_root");

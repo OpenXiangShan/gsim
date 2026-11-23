@@ -8,10 +8,13 @@
 #include "common.h"
 #include "graph.h"
 #include "SemanticNodeExchange.h"
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <iomanip>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <time.h>
 
 #include <sstream>
@@ -62,11 +65,36 @@ Config::Config() {
 Config globalConfig;
 static std::optional<std::chrono::steady_clock::time_point> f32WindowStart;
 static std::optional<std::chrono::steady_clock::time_point> f33WindowStart;
-static int f33BatchRead = -1;
-static int f33BatchWrite = -1;
+static std::optional<std::chrono::steady_clock::time_point> f34WindowStart;
+static int batchRead = -1;
+static int batchWrite = -1;
 
-static bool f33Pass(const char* stage) {
-  return std::string(stage) == "ConstantAnalysis" || std::string(stage) == "RemoveDeadNodes2";
+struct WindowPass {
+  const char* stage;
+  const char* logical;
+  const char* boundary;
+};
+
+static constexpr std::array<WindowPass, 2> f33Passes{{
+    {"ConstantAnalysis", "constant-analysis#0", "Q0"},
+    {"RemoveDeadNodes2", "dead-code-elim#2", "Q1"},
+}};
+static constexpr std::array<WindowPass, 4> f34Passes{{
+    {"AliasAnalysis", "alias-analysis#0", "R0"},
+    {"PatternDetect", "pattern-detect#0", "R1"},
+    {"CommonExpr", "common-expr#0", "R2"},
+    {"RemoveDeadNodes3", "dead-code-elim#3", "R3"},
+}};
+
+static int passIndex(const WindowPass* passes, size_t size, std::string_view stage) {
+  for (size_t index = 0; index < size; ++index)
+    if (stage == passes[index].stage) return index;
+  return -1;
+}
+
+static int batchPassIndex(std::string_view stage) {
+  return globalConfig.F34Calibration ? passIndex(f34Passes.data(), f34Passes.size(), stage)
+                                    : passIndex(f33Passes.data(), f33Passes.size(), stage);
 }
 
 static void transferBatch(int fd, void* buffer, size_t size, bool sending) {
@@ -74,26 +102,28 @@ static void transferBatch(int fd, void* buffer, size_t size, bool sending) {
   while (size) {
     const auto count = sending ? write(fd, cursor, size) : read(fd, cursor, size);
     if (count < 0 && errno == EINTR) continue;
-    if (count <= 0) throw std::runtime_error("F33 calibration worker communication failed");
+    if (count <= 0) throw std::runtime_error("Calibration worker communication failed");
     cursor += count;
     size -= count;
   }
 }
 
 static void batchReady(const char* stage) {
-  if (f33BatchRead < 0 || !f33Pass(stage)) return;
-  char token = std::string(stage) == "ConstantAnalysis" ? 'C' : 'D';
-  transferBatch(f33BatchWrite, &token, 1, true);
-  transferBatch(f33BatchRead, &token, 1, false);
-  if (token != 'G') throw std::runtime_error("Invalid F33 calibration command");
+  if (batchRead < 0) return;
+  const int index = batchPassIndex(stage);
+  if (index < 0) return;
+  char token = '0' + index;
+  transferBatch(batchWrite, &token, 1, true);
+  transferBatch(batchRead, &token, 1, false);
+  if (token != 'G') throw std::runtime_error("Invalid calibration command");
 }
 
 static void batchFinished(const char* stage, double seconds) {
-  if (f33BatchRead < 0 || !f33Pass(stage)) return;
-  transferBatch(f33BatchWrite, &seconds, sizeof(seconds), true);
+  if (batchRead < 0 || batchPassIndex(stage) < 0) return;
+  transferBatch(batchWrite, &seconds, sizeof(seconds), true);
   char token;
-  transferBatch(f33BatchRead, &token, 1, false);
-  if (token != 'S') throw std::runtime_error("Invalid F33 snapshot command");
+  transferBatch(batchRead, &token, 1, false);
+  if (token != 'S') throw std::runtime_error("Invalid calibration snapshot command");
 }
 
 static std::set<std::string> parseStageList(const std::string& arg) {
@@ -130,6 +160,22 @@ static const char* f33SnapshotPoint(const std::string& stage) {
   return nullptr;
 }
 
+static const char* snapshotPoint(const std::string& stage) {
+  const auto& selection = globalConfig.SemanticNodeExchangeStage;
+  if (selection == "F32") return postDceSnapshotPoint(stage);
+  if (selection == "F33") return f33SnapshotPoint(stage);
+  if (selection == "F34" || selection == "F34R0" || selection == "F34Alias") {
+    if (stage == "RemoveDeadNodes2") return "R0";
+    if (selection == "F34R0") return nullptr;
+    if (stage == "AliasAnalysis") return "R1";
+    if (selection == "F34Alias") return nullptr;
+    if (stage == "PatternDetect") return "R2";
+    if (stage == "CommonExpr") return "R3";
+    if (stage == "RemoveDeadNodes3") return "R4";
+  }
+  return nullptr;
+}
+
 static std::string jsonQuote(const std::string& value) {
   std::ostringstream output;
   output << '"';
@@ -146,19 +192,23 @@ static std::string jsonQuote(const std::string& value) {
 // CLOCK_MONOTONIC shares the epoch used by the external Python supervisor.
 static void recordStageEvent(const char* stage, const char* event, double wallSeconds = 0) {
   if (globalConfig.StageEvents.empty()) return;
-  const bool constant = std::string(stage) == "ConstantAnalysis";
-  if (!constant && std::string(stage) != "RemoveDeadNodes2") return;
+  const bool f34 = globalConfig.StopAfterStage == "RemoveDeadNodes3" ||
+                   globalConfig.StopAfterStage == "AliasAnalysis";
+  const auto* passes = f34 ? f34Passes.data() : f33Passes.data();
+  const int index = passIndex(passes, f34 ? f34Passes.size() : f33Passes.size(), stage);
+  if (index < 0) return;
+  const auto& pass = passes[index];
   struct timespec now;
   if (clock_gettime(CLOCK_MONOTONIC, &now)) throw std::runtime_error("Cannot read monotonic clock");
   static std::ofstream output(globalConfig.StageEvents, std::ios::app);
   if (!output) throw std::runtime_error("Cannot write GSIM stage events");
   output << "{\"engine\":\"gsim\",\"run_id\":" << jsonQuote(globalConfig.RunId)
-         << ",\"logical_instance\":" << jsonQuote(constant ? "constant-analysis#0" : "dead-code-elim#2")
-         << ",\"input_boundary\":" << jsonQuote(constant ? "Q0" : "Q1")
+         << ",\"logical_instance\":" << jsonQuote(pass.logical)
+         << ",\"input_boundary\":" << jsonQuote(pass.boundary)
          << ",\"event\":" << jsonQuote(event) << ",\"monotonic_s\":" << std::setprecision(17)
          << (double(now.tv_sec) + double(now.tv_nsec) / 1e9);
-  output << ",\"batch_count\":" << globalConfig.F33Batch;
-  if (std::string(event) == "end") output << ",\"wall_s\":" << wallSeconds;
+  output << ",\"batch_count\":" << globalConfig.CalibrationBatch;
+  if (std::string_view(event) == "end") output << ",\"wall_s\":" << wallSeconds;
   output << "}\n";
   output.flush();
   if (!output) throw std::runtime_error("Cannot finish GSIM stage event");
@@ -177,10 +227,68 @@ static SemanticNodeExchangePass snapshotPass(const std::string& stage) {
     return {"constantAnalysis", "ConstantAnalysis#0", "RemoveDeadNodes1", stage, false};
   if (stage == "RemoveDeadNodes2")
     return {"removeDeadNodes", "RemoveDeadNodes#1", "ConstantAnalysis", stage, true};
+  if (stage == "AliasAnalysis") return {"aliasAnalysis", "AliasAnalysis#0", "RemoveDeadNodes2", stage, false};
+  if (stage == "PatternDetect") return {"patternDetect", "PatternDetect#0", "AliasAnalysis", stage, false};
+  if (stage == "CommonExpr") return {"commonExpr", "CommonExpr#0", "PatternDetect", stage, false};
+  if (stage == "RemoveDeadNodes3")
+    return {"removeDeadNodes", "RemoveDeadNodes#2", "CommonExpr", stage, true};
   return {};
 }
 
-static void recordStageTiming(std::string stage, const char* scope, double wallSeconds) {
+struct TracePass {
+  const char* directory;
+  SemanticNodeExchangePass pass;
+};
+
+static const std::array<TracePass, 14> tracePasses{{
+    {"split", {"splitArray", "SplitArray#0", "Init", "SplitArray", false}},
+    {"detect-loop", {"detectLoop", "DetectLoop#0", "SplitArray", "DetectLoop", false}},
+    {"topo-sort", {"topoSort", "TopoSort#0", "DetectLoop", "TopoSort", false}},
+    {"infer-width", {"inferAllWidth", "InferAllWidth#0", "TopoSort", "InferAllWidth", false}},
+    {"dce", snapshotPass("RemoveDeadNodes0")},
+    {"expr-opt", snapshotPass("ExprOpt")},
+    {"used-bits", snapshotPass("UsedBits")},
+    {"split-nodes", snapshotPass("SplitNodes")},
+    {"dce-1", snapshotPass("RemoveDeadNodes1")},
+    {"constant-analysis", snapshotPass("ConstantAnalysis")},
+    {"dce-2", snapshotPass("RemoveDeadNodes2")},
+    {"alias-analysis", snapshotPass("AliasAnalysis")},
+    {"pattern-detect", snapshotPass("PatternDetect")},
+    {"common-expr", snapshotPass("CommonExpr")},
+}};
+
+static const TracePass* findTracePass(std::string_view name) {
+  for (const auto& pass : tracePasses) {
+    if (pass.pass.afterStage == name || pass.directory == name) return &pass;
+  }
+  return nullptr;
+}
+
+static std::unique_ptr<SemanticNodeExchange> semanticExchange;
+static std::unique_ptr<SemanticNodeExchange> preparation;
+
+static void startStageTrace(graph* g, std::string_view stage) {
+  if (stage.empty() || globalConfig.SemanticNodeExchangePath.empty() ||
+      globalConfig.SemanticNodeExchangeMode != "trace") return;
+  if (stage == "RemoveDeadNodes") stage = "RemoveDeadNodes0";
+  const auto* info = findTracePass(stage);
+  const auto& selection = globalConfig.SemanticNodeExchangePass;
+  const bool pipeline = selection == "pipeline";
+  const bool lastDce = stage == "RemoveDeadNodes3";
+  if ((!info && !lastDce) || (!pipeline &&
+      (info ? selection != info->directory && selection != info->pass.afterStage &&
+                  !(selection == "splitArray" && stage == "SplitArray")
+            : selection != stage && selection != "dce-3"))) return;
+  const auto& directory = globalConfig.SemanticNodeExchangePath;
+  auto pass = info ? info->pass : snapshotPass("RemoveDeadNodes3");
+  semanticExchange = std::make_unique<SemanticNodeExchange>(*g,
+      pipeline ? directory + "/" + (info ? info->directory : "dce-3") : directory,
+      "trace", globalConfig.NodeEvolutionInputSha256, pass);
+  g->semanticNodeExchange = semanticExchange.get();
+}
+
+static void recordStageTiming(std::string stage, const char* scope, double wallSeconds,
+                              const std::vector<double>& memberTimes = {}) {
   if (globalConfig.TimingOutput.empty()) return;
   if (stage == "{g->splitArray()}") stage = "SplitArray";
   else if (stage == "{g->detectLoop()}") stage = "DetectLoop";
@@ -188,9 +296,11 @@ static void recordStageTiming(std::string stage, const char* scope, double wallS
   static std::ofstream output(globalConfig.TimingOutput);
   static std::map<std::pair<std::string, std::string>, size_t> instances;
   if (!output) throw std::runtime_error("Cannot write GSIM stage timings");
-  const std::string instanceStage = (stage == "RemoveDeadNodes0" || stage == "RemoveDeadNodes2") ? "RemoveDeadNodes" : stage;
+  const bool dce = stage == "RemoveDeadNodes0" || stage == "RemoveDeadNodes2" || stage == "RemoveDeadNodes3";
+  const std::string instanceStage = dce ? "RemoveDeadNodes" : stage;
   auto& nextOrdinal = instances[{instanceStage, scope}];
   if (stage == "RemoveDeadNodes2" && nextOrdinal == 0) nextOrdinal = 1;
+  if (stage == "RemoveDeadNodes3" && nextOrdinal < 2) nextOrdinal = 2;
   const size_t ordinal = nextOrdinal++;
   const auto quote = [](const std::string& value) {
     std::string result = "\"";
@@ -203,8 +313,16 @@ static void recordStageTiming(std::string stage, const char* scope, double wallS
   output << "{\"schema\":\"gsim-stage-timing.v1\",\"stage\":" << quote(stage)
          << ",\"pass_instance\":" << quote(instanceStage + "#" + std::to_string(ordinal))
          << ",\"scope\":" << quote(scope) << ",\"clock\":\"steady_clock\",\"wall_s\":"
-         << std::setprecision(17) << wallSeconds << ",\"batch_count\":" << globalConfig.F33Batch
-         << ",\"complete\":true}\n";
+         << std::setprecision(17) << wallSeconds << ",\"batch_count\":" << globalConfig.CalibrationBatch;
+  if (!memberTimes.empty()) {
+    output << ",\"native_member_times_s\":[";
+    for (size_t index = 0; index < memberTimes.size(); ++index) {
+      if (index) output << ',';
+      output << memberTimes[index];
+    }
+    output << ']';
+  }
+  output << ",\"complete\":true}\n";
   output.flush();
   if (!output) throw std::runtime_error("Cannot finish GSIM stage timing record");
 }
@@ -217,8 +335,6 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
     f32WindowStart.reset();
   }
   const auto timingStart = std::chrono::steady_clock::now();
-  static std::unique_ptr<SemanticNodeExchange> semanticExchange;
-  static std::unique_ptr<SemanticNodeExchange> preparation;
   static size_t dceOrdinal = 0;
   const bool firstDce = name == "RemoveDeadNodes" && dceOrdinal++ == 0;
   const std::string stage = firstDce ? "RemoveDeadNodes0" : name;
@@ -228,9 +344,7 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
     const auto& hash = globalConfig.NodeEvolutionInputSha256;
     const bool pipeline = selection == "pipeline";
     if (globalConfig.SemanticNodeExchangeMode == "snapshot") {
-      const bool postDce = globalConfig.SemanticNodeExchangeStage == "F32";
-      const bool f33 = globalConfig.SemanticNodeExchangeStage == "F33";
-      const char* point = postDce ? postDceSnapshotPoint(stage) : (f33 ? f33SnapshotPoint(stage) : nullptr);
+      const char* point = snapshotPoint(stage);
       if (point || globalConfig.SemanticNodeExchangeStage == stage) {
         SemanticNodeExchange snapshot(*g, point ? directory + "/" + point : directory,
                                       "snapshot", hash, snapshotPass(stage));
@@ -240,39 +354,29 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
       if (name == "Init" && (selection == "splitArray" || pipeline)) {
         Assert(globalConfig.StopAfterStage != "Init",
                "SemanticNode trace requires a pass; select snapshot stage Init to stop at Init");
-        semanticExchange = std::make_unique<SemanticNodeExchange>(*g,
-            pipeline ? directory + "/split" : directory, "trace", hash);
-        g->semanticNodeExchange = semanticExchange.get();
+        // The initial graph dump may share the trace's base directory.
+        std::filesystem::create_directories(directory);
       }
-      if (name == "SplitArray") {
-        if (semanticExchange) {
-          semanticExchange->finishPass();
-          g->semanticNodeExchange = nullptr;
-          semanticExchange.reset();
-        }
-        if (selection == "dce" || pipeline) {
-          SemanticNodeExchangePass bridge{"preparation", "PostSplitPreparation#0", "SplitArray", "InferAllWidth", false};
-          preparation = std::make_unique<SemanticNodeExchange>(*g, directory + "/preparation", "preparation", hash, bridge);
-        }
-      }
-      if (name == "InferAllWidth" && preparation) {
-        preparation->finishPreparation();
-        preparation.reset();
-        SemanticNodeExchangePass dce{"removeDeadNodes", "RemoveDeadNodes#0", "InferAllWidth", "RemoveDeadNodes0", true};
-        semanticExchange = std::make_unique<SemanticNodeExchange>(*g,
-            pipeline ? directory + "/dce" : directory, "trace", hash, dce);
-        g->semanticNodeExchange = semanticExchange.get();
-      }
-      if (firstDce && semanticExchange && (selection == "dce" || pipeline)) {
+      if (semanticExchange) {
         semanticExchange->finishPass();
         g->semanticNodeExchange = nullptr;
         semanticExchange.reset();
       }
+      if (name == "SplitArray" && (selection == "dce" || pipeline) && !shouldStopAfterStage(name)) {
+        SemanticNodeExchangePass bridge{"preparation", "PostSplitPreparation#0", "SplitArray", "InferAllWidth", false};
+        preparation = std::make_unique<SemanticNodeExchange>(*g, directory + "/preparation", "preparation", hash, bridge);
+      }
+      if (name == "InferAllWidth" && preparation) {
+        preparation->finishPreparation();
+        preparation.reset();
+      }
     }
   }
-  if (globalConfig.EnableDumpGraph && (shouldDumpStage(name) || (firstDce && shouldDumpStage(stage))))
+  const std::string dumpName = name == "RemoveDeadNodes3" && !globalConfig.DumpStages.count(name)
+      ? "RemoveDeadNodes" : name;
+  if (globalConfig.EnableDumpGraph && (shouldDumpStage(dumpName) || (firstDce && shouldDumpStage(stage))))
     g->dump(std::to_string(dumpIdx ++) +
-            (firstDce && globalConfig.DumpStages.count(stage) ? stage : name));
+            (firstDce && globalConfig.DumpStages.count(stage) ? stage : dumpName));
   recordStageTiming(stage, "boundary", std::chrono::duration<double>(std::chrono::steady_clock::now() - timingStart).count());
   if (firstDce && globalConfig.StopAfterStage == "RemoveDeadNodes1")
     f32WindowStart = std::chrono::steady_clock::now();
@@ -280,24 +384,33 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
 }
 
 
-#define FUNC_WRAPPER_INTERNAL(func, name, dumpCond) \
+#define FUNC_WRAPPER_INTERNAL(func, name, dumpCond, traceName) \
   do { \
     if (globalConfig.LogLevel > 0 && strlen(name) != 0) { \
       fprintf(stderr, "[GSIM] %s begin\n", name); \
       fflush(stderr); \
     } \
-    if (std::string(name) == "ConstantAnalysis") \
+    const std::string_view stageName(name); \
+    if (stageName == "ConstantAnalysis") \
       f33WindowStart = std::chrono::steady_clock::now(); \
+    if (stageName == "AliasAnalysis" && globalConfig.StopAfterStage == "RemoveDeadNodes3") \
+      f34WindowStart = std::chrono::steady_clock::now(); \
+    startStageTrace(g, traceName); \
     struct timeval start = getTime(); \
     batchReady(name); \
     recordStageEvent(name, "start"); \
     const auto monotonicStart = std::chrono::steady_clock::now(); \
     func; \
     const auto monotonicEnd = std::chrono::steady_clock::now(); \
-    if (std::string(name) == "RemoveDeadNodes2" && f33WindowStart) { \
+    if (stageName == "RemoveDeadNodes2" && f33WindowStart) { \
       recordStageTiming("F33Window", "window", \
                         std::chrono::duration<double>(monotonicEnd - *f33WindowStart).count()); \
       f33WindowStart.reset(); \
+    } \
+    if (stageName == "RemoveDeadNodes3" && f34WindowStart) { \
+      recordStageTiming("F34Window", "window", \
+                        std::chrono::duration<double>(monotonicEnd - *f34WindowStart).count()); \
+      f34WindowStart.reset(); \
     } \
     recordStageEvent(name, "end", std::chrono::duration<double>(monotonicEnd - monotonicStart).count()); \
     batchFinished(name, std::chrono::duration<double>(monotonicEnd - monotonicStart).count()); \
@@ -312,8 +425,9 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
     if (dumpCond && handleStageBoundary(g, name, dumpIdx)) return 0; \
   } while(0)
 
-#define FUNC_TIMER(func)         FUNC_WRAPPER_INTERNAL(func, "", false)
-#define FUNC_WRAPPER(func, name) FUNC_WRAPPER_INTERNAL(func, name, true)
+#define FUNC_TIMER(func)         FUNC_WRAPPER_INTERNAL(func, "", false, "")
+#define FUNC_TRACED_TIMER(func, name) FUNC_WRAPPER_INTERNAL(func, "", false, name)
+#define FUNC_WRAPPER(func, name) FUNC_WRAPPER_INTERNAL(func, name, true, name)
 
 static void printVersionBrief() {
   std::cout << "GSIM " << GSIM_VERSION << "\n";
@@ -349,15 +463,18 @@ static void printUsage(const char* ProgName) {
             << "      --dump-const-status          Dump per-node constant-analysis status before removing constants.\n"
             << "      --dump-split-array-map=PATH Dump original array Nodes to their split members.\n"
             << "      --trace-node-evolution=PATH Trace native splitArray decisions and source geometry as JSONL.\n"
+            << "      --trace-alias-analysis=PATH Trace AliasAnalysis native node migrations as JSONL.\n"
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
             << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
-            << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1, ConstantAnalysis, RemoveDeadNodes2; F32 writes P0-P4; F33 writes Q0-Q2.\n"
-            << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, or pipeline.\n"
+            << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), DetectLoop, TopoSort, InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1, ConstantAnalysis, RemoveDeadNodes2, AliasAnalysis, PatternDetect, CommonExpr, RemoveDeadNodes3; F32 writes P0-P4; F33 writes Q0-Q2; F34 writes R0-R4; F34R0 writes R0; F34Alias writes R0-R1.\n"
+            << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, pipeline, or a native pass stage from SplitArray through RemoveDeadNodes3.\n"
+            << "      --semantic-node-exchange-rhs=FILE Export only RHS signatures, for FILE names plus direct sources (empty argument selects all).\n"
             << "      --timing-output=PATH        Write monotonic pass/boundary wall-time JSONL.\n"
-            << "      --stage-events=PATH         Append flushed native F33 start/end events.\n"
+            << "      --stage-events=PATH         Append flushed native F33 or F34 start/end events.\n"
             << "      --run-id=ID                 Required identity when stage events are enabled.\n"
             << "      --f33-batch=N               Calibrate N independent fresh graphs (1..256).\n"
+            << "      --f34-batch=N               Calibrate the F34 window on N independent fresh graphs (1..256).\n"
             << "      --dump-expressions=KINDS     Write faithful expression JSONL sidecars for source kinds.\n"
             << "      --dump-expression-ids=PATH  Add newline-separated physical seed IDs.\n"
             << "      --dump-expression-closure=MODE  none, combinational (default), source-cuts, or transitive.\n"
@@ -394,6 +511,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_DUMP_CONST_STATUS,
     OPT_DUMP_SPLIT_ARRAY_MAP,
     OPT_TRACE_NODE_EVOLUTION,
+    OPT_TRACE_ALIAS_ANALYSIS,
     OPT_TRACE_INPUT_SHA256,
     OPT_DUMP_EXPRESSIONS,
     OPT_DUMP_EXPRESSION_IDS,
@@ -403,10 +521,12 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_SEMANTIC_NODE_EXCHANGE_MODE,
     OPT_SEMANTIC_NODE_EXCHANGE_STAGE,
     OPT_SEMANTIC_NODE_EXCHANGE_PASS,
+    OPT_SEMANTIC_NODE_EXCHANGE_RHS,
     OPT_TIMING_OUTPUT,
     OPT_STAGE_EVENTS,
     OPT_RUN_ID,
     OPT_F33_BATCH,
+    OPT_F34_BATCH,
   };
 
   const struct option Table[] = {
@@ -430,6 +550,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"dump-const-status", no_argument, nullptr, 0},
       {"dump-split-array-map", required_argument, nullptr, 0},
       {"trace-node-evolution", required_argument, nullptr, 0},
+      {"trace-alias-analysis", required_argument, nullptr, 0},
       {"trace-input-sha256", required_argument, nullptr, 0},
       {"dump-expressions", required_argument, nullptr, 0},
       {"dump-expression-ids", required_argument, nullptr, 0},
@@ -439,15 +560,18 @@ static char* parseCommandLine(int argc, char** argv) {
       {"semantic-node-exchange-mode", required_argument, nullptr, 0},
       {"semantic-node-exchange-stage", required_argument, nullptr, 0},
       {"semantic-node-exchange-pass", required_argument, nullptr, 0},
+      {"semantic-node-exchange-rhs", required_argument, nullptr, 0},
       {"timing-output", required_argument, nullptr, 0},
       {"stage-events", required_argument, nullptr, 0},
       {"run-id", required_argument, nullptr, 0},
       {"f33-batch", required_argument, nullptr, 0},
+      {"f34-batch", required_argument, nullptr, 0},
       {nullptr, no_argument, nullptr, 0},
   };
 
   bool explicitJson = false;
   bool explicitDot = false;
+  bool calibrationSpecified = false;
   int Option{0};
   int option_index;
   while ((Option = getopt_long(argc, argv, "-hv", Table, &option_index)) != -1) {
@@ -520,6 +644,13 @@ static char* parseCommandLine(int argc, char** argv) {
                   }
                   globalConfig.NodeEvolutionTracePath = optarg;
                   break;
+                case OPT_TRACE_ALIAS_ANALYSIS:
+                  if (optarg[0] == '\0') {
+                    fprintf(stderr, "Error: AliasAnalysis trace path must not be empty\n");
+                    exit(EXIT_FAILURE);
+                  }
+                  globalConfig.AliasAnalysisTracePath = optarg;
+                  break;
                 case OPT_TRACE_INPUT_SHA256: {
                   const std::string digest(optarg);
                   if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
@@ -569,24 +700,28 @@ static char* parseCommandLine(int argc, char** argv) {
                 case OPT_SEMANTIC_NODE_EXCHANGE_STAGE:
                   globalConfig.SemanticNodeExchangeStage = optarg;
                   Assert(globalConfig.SemanticNodeExchangeStage == "Init" ||
-                         globalConfig.SemanticNodeExchangeStage == "SplitArray" ||
-                         globalConfig.SemanticNodeExchangeStage == "InferAllWidth" ||
-                         globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes0" ||
-                         globalConfig.SemanticNodeExchangeStage == "ExprOpt" ||
-                         globalConfig.SemanticNodeExchangeStage == "UsedBits" ||
-                         globalConfig.SemanticNodeExchangeStage == "SplitNodes" ||
+                         findTracePass(globalConfig.SemanticNodeExchangeStage) ||
                          globalConfig.SemanticNodeExchangeStage == "AfterSplitNodes" ||
                          globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes1" ||
                          globalConfig.SemanticNodeExchangeStage == "ConstantAnalysis" ||
                          globalConfig.SemanticNodeExchangeStage == "RemoveDeadNodes2" ||
+                         passIndex(f34Passes.data(), f34Passes.size(), globalConfig.SemanticNodeExchangeStage) >= 0 ||
+                         globalConfig.SemanticNodeExchangeStage == "F34" ||
+                         globalConfig.SemanticNodeExchangeStage == "F34R0" ||
+                         globalConfig.SemanticNodeExchangeStage == "F34Alias" ||
                          globalConfig.SemanticNodeExchangeStage == "F33" ||
                          globalConfig.SemanticNodeExchangeStage == "F32", "Invalid SemanticNode exchange stage %s", optarg);
                   break;
                 case OPT_SEMANTIC_NODE_EXCHANGE_PASS:
                   globalConfig.SemanticNodeExchangePass = optarg;
                   Assert(globalConfig.SemanticNodeExchangePass == "splitArray" ||
-                         globalConfig.SemanticNodeExchangePass == "dce" ||
+                         findTracePass(globalConfig.SemanticNodeExchangePass) ||
+                         globalConfig.SemanticNodeExchangePass == "RemoveDeadNodes3" ||
+                         globalConfig.SemanticNodeExchangePass == "dce-3" ||
                          globalConfig.SemanticNodeExchangePass == "pipeline", "Invalid SemanticNode exchange pass %s", optarg);
+                  break;
+                case OPT_SEMANTIC_NODE_EXCHANGE_RHS:
+                  globalConfig.SemanticNodeExchangeRhs = *optarg ? optarg : "-";
                   break;
                 case OPT_TIMING_OUTPUT:
                   Assert(optarg[0] != '\0', "Stage timing output path must not be empty");
@@ -600,12 +735,16 @@ static char* parseCommandLine(int argc, char** argv) {
                   Assert(optarg[0] != '\0', "Run identity must not be empty");
                   globalConfig.RunId = optarg;
                   break;
-                case OPT_F33_BATCH: {
+                case OPT_F33_BATCH:
+                case OPT_F34_BATCH: {
+                  Assert(!calibrationSpecified, "Specify at most one calibration batch");
+                  calibrationSpecified = true;
                   char* end = nullptr;
                   const unsigned long count = strtoul(optarg, &end, 10);
                   Assert(end && *end == '\0' && count >= 1 && count <= 256,
-                         "F33 batch must be between 1 and 256");
-                  globalConfig.F33Batch = count;
+                         "Calibration batch must be between 1 and 256");
+                  globalConfig.CalibrationBatch = count;
+                  globalConfig.F34Calibration = option_index == OPT_F34_BATCH;
                   break;
                 }
                 default: printUsage(argv[0]); std::cout.flush(); fflush(nullptr); _exit(EXIT_SUCCESS);
@@ -651,25 +790,30 @@ static char* readFile(const char *InputFileName, size_t &size, size_t &mapSize) 
 
 // Each fork constructs a new graph, avoiding GSIM's process-global parse and
 // analysis caches being shared between independent calibration members.
-static std::optional<int> runF33Batch() {
-  if (globalConfig.F33Batch == 1) return {};
-  Assert(globalConfig.StopAfterStage == "RemoveDeadNodes2", "F33 batch must stop at third DCE");
+static std::optional<int> runCalibrationBatch() {
+  const bool f34 = globalConfig.F34Calibration;
+  const auto* passes = f34 ? f34Passes.data() : f33Passes.data();
+  const size_t count = f34 ? f34Passes.size() : f33Passes.size();
+  if (globalConfig.CalibrationBatch == 1 && !f34) return {};
+  Assert(globalConfig.StopAfterStage == passes[count - 1].stage,
+         "Calibration batch must stop at %s", passes[count - 1].stage);
+  if (globalConfig.CalibrationBatch == 1) return {};
   const auto prefixStart = std::chrono::steady_clock::now();
   struct Channel { int commands, responses; };
   std::vector<Channel> channels;
   std::vector<pid_t> children;
-  for (unsigned index = 0; index < globalConfig.F33Batch; ++index) {
+  for (unsigned index = 0; index < globalConfig.CalibrationBatch; ++index) {
     int toChild[2], fromChild[2];
-    if (pipe(toChild)) throw std::runtime_error("Cannot create F33 command pipe");
+    if (pipe(toChild)) throw std::runtime_error("Cannot create calibration command pipe");
     if (pipe(fromChild)) {
       close(toChild[0]); close(toChild[1]);
-      throw std::runtime_error("Cannot create F33 response pipe");
+      throw std::runtime_error("Cannot create calibration response pipe");
     }
     const auto child = fork();
     if (child < 0) {
       close(toChild[0]); close(toChild[1]);
       close(fromChild[0]); close(fromChild[1]);
-      throw std::runtime_error("Cannot create F33 batch worker");
+      throw std::runtime_error("Cannot create calibration batch worker");
     }
     if (child == 0) {
       close(toChild[1]);
@@ -678,12 +822,13 @@ static std::optional<int> runF33Batch() {
         close(channel.commands);
         close(channel.responses);
       }
-      f33BatchRead = toChild[0];
-      f33BatchWrite = fromChild[1];
+      batchRead = toChild[0];
+      batchWrite = fromChild[1];
       globalConfig.StageEvents.clear();
       globalConfig.TimingOutput.clear();
       if (index) {
         globalConfig.SemanticNodeExchangePath.clear();
+        globalConfig.AliasAnalysisTracePath.clear();
         globalConfig.EnableDumpGraph = false;
         const int sink = open("/dev/null", O_WRONLY);
         if (sink >= 0) { dup2(sink, STDOUT_FILENO); dup2(sink, STDERR_FILENO); close(sink); }
@@ -695,28 +840,32 @@ static std::optional<int> runF33Batch() {
     children.push_back(child);
     channels.push_back({toChild[1], fromChild[0]});
   }
-  const char* stages[] = {"ConstantAnalysis", "RemoveDeadNodes2"};
-  for (unsigned phase = 0; phase < 2; ++phase) {
+  for (size_t phase = 0; phase < count; ++phase) {
+    const auto* stage = passes[phase].stage;
     for (const auto channel : channels) {
       char token;
       transferBatch(channel.responses, &token, 1, false);
-      if (token != (phase == 0 ? 'C' : 'D')) throw std::runtime_error("Wrong F33 batch pass occurrence");
+      if (token != '0' + static_cast<int>(phase)) throw std::runtime_error("Wrong calibration pass occurrence");
     }
     if (phase == 0)
-      recordStageTiming("F33BatchPrefix", "prefix",
+      recordStageTiming(f34 ? "F34BatchPrefix" : "F33BatchPrefix", "prefix",
           std::chrono::duration<double>(std::chrono::steady_clock::now() - prefixStart).count());
-    recordStageEvent(stages[phase], "start");
+    std::vector<double> memberTimes;
+    memberTimes.reserve(channels.size());
+    recordStageEvent(stage, "start");
     const auto started = std::chrono::steady_clock::now();
     for (const auto channel : channels) {
       char token = 'G';
       transferBatch(channel.commands, &token, 1, true);
       double memberSeconds;
       transferBatch(channel.responses, &memberSeconds, sizeof(memberSeconds), false);
-      if (!(memberSeconds > 0)) throw std::runtime_error("Invalid F33 member timer");
+      if (!(memberSeconds > 0)) throw std::runtime_error("Invalid calibration member timer");
+      memberTimes.push_back(memberSeconds);
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    recordStageEvent(stages[phase], "end", seconds);
-    recordStageTiming(stages[phase], "pass", seconds);
+    recordStageEvent(stage, "end", seconds);
+    if (f34) recordStageTiming(stage, "pass", seconds, memberTimes);
+    else recordStageTiming(stage, "pass", seconds);
     for (const auto channel : channels) {
       char token = 'S';
       transferBatch(channel.commands, &token, 1, true);
@@ -762,7 +911,18 @@ int main(int argc, char** argv) {
            "F33 capture must stop at RemoveDeadNodes2");
     globalConfig.StopAfterStage = "RemoveDeadNodes2";
   }
-  if (const auto result = runF33Batch()) return *result;
+  const auto& snapshotStage = globalConfig.SemanticNodeExchangeStage;
+  if (snapshotStage == "F34" || snapshotStage == "F34R0" || snapshotStage == "F34Alias") {
+    const char* boundary = "RemoveDeadNodes3";
+    if (snapshotStage == "F34R0") boundary = "RemoveDeadNodes2";
+    if (snapshotStage == "F34Alias") boundary = "AliasAnalysis";
+    Assert(globalConfig.SemanticNodeExchangeMode == "snapshot" && !globalConfig.SemanticNodeExchangePath.empty(),
+           "F34 capture requires snapshot mode and an exchange directory");
+    Assert(globalConfig.StopAfterStage.empty() || globalConfig.StopAfterStage == boundary,
+           "F34 capture must stop at %s", boundary);
+    globalConfig.StopAfterStage = boundary;
+  }
+  if (const auto result = runCalibrationBatch()) return *result;
 
   size_t size = 0, mapSize = 0;
   char *strbuf;
@@ -774,25 +934,25 @@ int main(int argc, char** argv) {
 
   FUNC_WRAPPER(g = AST2Graph(globalRoot), "Init");
 
-  FUNC_TIMER(g->splitArray());
+  FUNC_TRACED_TIMER(g->splitArray(), "SplitArray");
   if (handleStageBoundary(g, "SplitArray", dumpIdx)) return 0;
 
-  FUNC_TIMER(g->detectLoop());
+  FUNC_TRACED_TIMER(g->detectLoop(), "DetectLoop");
   if (handleStageBoundary(g, "DetectLoop", dumpIdx)) return 0;
 
   FUNC_WRAPPER(g->topoSort(), "TopoSort");
 
-  FUNC_TIMER(g->inferAllWidth());
+  FUNC_TRACED_TIMER(g->inferAllWidth(), "InferAllWidth");
   if (handleStageBoundary(g, "InferAllWidth", dumpIdx)) return 0;
 
   FUNC_WRAPPER(g->removeDeadNodes(), "RemoveDeadNodes");
 
   FUNC_WRAPPER(g->exprOpt(), "ExprOpt");
 
-  FUNC_TIMER(g->usedBits());
+  FUNC_TRACED_TIMER(g->usedBits(), "UsedBits");
   if (handleStageBoundary(g, "UsedBits", dumpIdx)) return 0;
 
-  FUNC_TIMER(g->splitNodes());
+  FUNC_TRACED_TIMER(g->splitNodes(), "SplitNodes");
   if (handleStageBoundary(g, "SplitNodes", dumpIdx)) return 0;
 
   if (handleStageBoundary(g, "AfterSplitNodes", dumpIdx)) return 0;
@@ -809,7 +969,7 @@ int main(int argc, char** argv) {
 
   FUNC_WRAPPER(g->commonExpr(), "CommonExpr");
 
-  FUNC_WRAPPER(g->removeDeadNodes(), "RemoveDeadNodes");
+  FUNC_WRAPPER(g->removeDeadNodes(), "RemoveDeadNodes3");
 
   FUNC_WRAPPER(g->graphPartition(), "graphPartition");
 

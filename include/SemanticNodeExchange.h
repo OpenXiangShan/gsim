@@ -10,6 +10,7 @@
 
 class graph;
 class Node;
+class ENode;
 
 struct SemanticNodeDefinition {
   int id;
@@ -68,7 +69,19 @@ class SemanticNodeExchange {
   SemanticNodeExchange& operator=(const SemanticNodeExchange&) = delete;
 
   void touch(Node* node, const char* reason);
+  bool hasBeforeNode(const Node* node) const;
   void split(Node* parent, const std::vector<Node*>& members, const char* reason);
+  void bitSlice(Node* parent, Node* member, int low, int width);
+  void merge(Node* node, Node* representative, const char* reason);
+  void retire(Node* node, const char* reason);
+  void nodeProperty(Node* node, const char* reason, int before, int after);
+  void lowerConstant(Node* node, const char* reason, const char* literal);
+  void foldExpression(Node* owner, const char* reason, const ENode* expression, int replacementOp,
+                      const char* literal = nullptr);
+  void rewrite(Node* owner, const char* reason, const ENode* before, const ENode* after,
+               const ENode* parent = nullptr, int slot = -1);
+  void redirect(Node* owner, const char* reason, Node* before, Node* after, const ENode* expression);
+  void orphanedClock(Node* owner, Node* clock);
   void erase(Node* node, const char* reason);
   void retain(Node* node, const char* reason, Node* dependency = nullptr);
   void commitPass();

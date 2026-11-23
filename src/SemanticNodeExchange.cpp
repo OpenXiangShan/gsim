@@ -1,8 +1,11 @@
 #include "common.h"
 #include "SemanticNodeExchange.h"
+#include "util.h"
 
+#include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 #include <unistd.h>
@@ -30,6 +33,94 @@ std::vector<Node*> liveNodes(graph& graph) {
   std::vector<Node*> result;
   for (const auto& entry : nodes) result.push_back(entry.second);
   return result;
+}
+
+std::string rhsName(const Node* node) {
+  std::string name;
+  if (node) for (const auto& part : node->identityPath()) {
+    if (!name.empty()) name += '.';
+    name += part;
+  }
+  return name;
+}
+
+const ENode* rhsRoot(const Node* node) {
+  return node->assignTree.empty() || !node->assignTree.front() ? nullptr : node->assignTree.front()->getRoot();
+}
+
+bool rhsSignView(const ENode* root) {
+  return root && (root->opType == OP_ASUINT || root->opType == OP_ASSINT);
+}
+
+const ENode* rhsReference(const ENode* root) {
+  if (root && root->nodePtr) return root;
+  if (rhsSignView(root) && root->child.size() == 1 && root->child.front() && root->child.front()->nodePtr)
+    return root->child.front();
+  return nullptr;
+}
+
+std::string rhsClass(const ENode* root) {
+  if (!root) return "\\N";
+  switch (root->opType) {
+    case OP_EMPTY:
+      if (root->nodePtr) return root->child.empty() ? "reference" : "array_index";
+      break;
+    case OP_INDEX_INT: case OP_INDEX: return "array_index";
+    case OP_ASUINT: case OP_ASSINT: return "sign_view";
+    case OP_BITS: return "kSliceStatic";
+    case OP_INT: return "kConstant";
+    case OP_MUX: return "kMux";
+    case OP_ADD: return "kAdd";
+    case OP_SUB: return "kSub";
+    case OP_MUL: return "kMul";
+    case OP_DIV: return "kDiv";
+    case OP_REM: return "kMod";
+    case OP_LT: return "kLt";
+    case OP_LEQ: return "kLe";
+    case OP_GT: return "kGt";
+    case OP_GEQ: return "kGe";
+    case OP_EQ: return "kEq";
+    case OP_NEQ: return "kNe";
+    case OP_AND: return "kAnd";
+    case OP_OR: return "kOr";
+    case OP_XOR: return "kXor";
+    case OP_NOT: return "kNot";
+    case OP_CAT: return "kConcat";
+    case OP_ANDR: return "kReduceAnd";
+    case OP_ORR: return "kReduceOr";
+    case OP_XORR: return "kReduceXor";
+    default: break;
+  }
+  return std::string("other:") + nativeExpressionOpName(root->opType);
+}
+
+std::optional<int64_t> rhsConstantIndex(const ENode* index) {
+  if (!index) return {};
+  if (index->opType == OP_INDEX_INT && index->values.size() == 1) return index->values.front();
+  if (index->opType != OP_INDEX || index->child.size() != 1 || !index->child.front() ||
+      index->child.front()->opType != OP_INT) return {};
+  const auto [base, text] = firStrBase(index->child.front()->strVal);
+  int64_t value;
+  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value, base);
+  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
+  return value;
+}
+
+void writeRhsIndices(std::ostream& out, const ENode* root) {
+  out << '[';
+  bool first = true;
+  const auto write = [&](const ENode* index) {
+    if (!first) out << ',';
+    first = false;
+    if (const auto value = rhsConstantIndex(index)) out << *value;
+    else out << "null";
+  };
+  if (root && root->nodePtr) {
+    for (const auto* child : root->child) write(child);
+  } else if (root && (root->opType == OP_INDEX || root->opType == OP_INDEX_INT)) {
+    write(root);
+  }
+  out << ']';
 }
 
 class BoundaryExtractor {
@@ -289,6 +380,7 @@ struct SemanticNodeExchange::Impl {
   struct Lineage {
     int parent, child;
     std::vector<int> coordinates;
+    const char* relation = "split";
   };
   struct Journal {
     std::map<int, SemanticNodeDefinition> beforeNodes, afterNodes;
@@ -320,7 +412,9 @@ struct SemanticNodeExchange::Impl {
   std::vector<std::pair<Node*, int>> removedNodes;
   std::map<std::string, size_t> incompleteConnections;
   std::ofstream decisions;
+  std::ofstream mutations;
   size_t decisionCount = 0;
+  size_t mutationCount = 0;
   bool recorded = false;
   bool finished = false;
 
@@ -337,7 +431,8 @@ struct SemanticNodeExchange::Impl {
         inputHash.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
       throw std::invalid_argument("SemanticNode exchange input SHA256 must contain 64 hexadecimal characters");
     std::filesystem::create_directories(directory);
-    for (const char* artifact : {"evolution.tsv", "after.nodes.tsv", "after.connections.tsv", "summary.json"})
+    for (const char* artifact : {"evolution.tsv", "after.nodes.tsv", "after.connections.tsv",
+                                 "native-mutations.jsonl", "summary.json"})
       std::filesystem::remove(directory / artifact);
     static unsigned long long sessionCounter = 0;
     const auto now = std::chrono::system_clock::now().time_since_epoch().count();
@@ -353,6 +448,13 @@ struct SemanticNodeExchange::Impl {
         indexDeletionBoundaries();
         decisions.open(directory / "decisions.pending");
         if (!decisions) throw std::runtime_error("Cannot open native DCE decision spool");
+      } else if (mode == "trace" && pass.name != "splitArray") {
+        mutations.open(directory / "native-mutations.jsonl");
+        checkFile(mutations);
+        mutations << "{\"record\":\"header\"," << namespaceJson("gsim.native-node-mutations.v1")
+                  << ",\"pass_instance\":" << jsonString(pass.instance)
+                  << ",\"before_snapshot_id\":" << jsonString(sessionId + "-before")
+                  << ",\"after_snapshot_id\":" << jsonString(sessionId + "-after") << "}\n";
       }
     }
   }
@@ -521,6 +623,90 @@ struct SemanticNodeExchange::Impl {
     }
   }
 
+  void mutation(const char* action, const char* reason, Node* owner, const std::string& detail = {}) {
+    if (!mutations.is_open()) return;
+    mutations << "{\"record\":\"mutation\",\"seq\":" << ++mutationCount
+              << ",\"action\":" << jsonString(action) << ",\"reason\":" << jsonString(reason)
+              << ",\"node_id\":" << owner->id << detail << "}\n";
+    checkFile(mutations);
+  }
+
+  void bitSlice(Node* parent, Node* member, int low, int width) {
+    touch(parent, "bit_slice");
+    touch(member, "bit_slice");
+    if (mode != "trace") return;
+    lineage.push_back({parent->id, member->id, {}});
+    mutation("split", "bit_slice", parent, ",\"member_node_id\":" + std::to_string(member->id) +
+             ",\"low\":" + std::to_string(low) + ",\"width\":" + std::to_string(width));
+  }
+
+  void merge(Node* node, Node* representative, const char* reason) {
+    touch(node, reason);
+    touch(representative, reason);
+    if (mode != "trace") return;
+    lineage.push_back({node->id, representative->id, {}, "merge"});
+    mutation("merge", reason, node, ",\"representative_node_id\":" + std::to_string(representative->id));
+  }
+
+  void retire(Node* node, const char* reason) {
+    touch(node, reason);
+    mutation("retire", reason, node);
+  }
+
+  void nodeProperty(Node* node, const char* reason, int previous, int current) {
+    if (previous != current) {
+      mutation("property", reason, node, ",\"before\":" + std::to_string(previous) +
+               ",\"after\":" + std::to_string(current));
+    }
+  }
+
+  void lowerConstant(Node* node, const char* reason, const char* literal) {
+    touch(node, reason);
+    mutation("constant", reason, node, ",\"literal\":" + jsonString(literal) +
+             ",\"width\":" + std::to_string(node->width));
+  }
+
+  static std::string expressionRef(const ENode* expression) {
+    if (!expression) return "null";
+    return "{\"expression_id\":" + std::to_string(expression->id) +
+           ",\"op\":" + std::to_string(expression->opType) +
+           ",\"node_id\":" + (expression->nodePtr ? std::to_string(expression->nodePtr->id) : "null") +
+           ",\"width\":" + std::to_string(expression->width) + '}';
+  }
+
+  void foldExpression(Node* owner, const char* reason, const ENode* expression, int replacementOp,
+                      const char* literal) {
+    touch(owner, reason);
+    if (!mutations.is_open()) return;
+    mutation("update_expression", reason, owner, ",\"before_expression\":" + expressionRef(expression) +
+             ",\"after_op\":" + std::to_string(replacementOp) +
+             (literal ? ",\"literal\":" + jsonString(literal) : ""));
+  }
+
+  void rewrite(Node* owner, const char* reason, const ENode* previous, const ENode* current,
+               const ENode* parent, int slot) {
+    touch(owner, reason);
+    if (!mutations.is_open()) return;
+    mutation("rewrite", reason, owner, ",\"parent_expression_id\":" +
+             (parent ? std::to_string(parent->id) : "null") + ",\"slot\":" + std::to_string(slot) +
+             ",\"before_expression\":" + expressionRef(previous) + ",\"after_expression\":" + expressionRef(current));
+  }
+
+  void redirect(Node* owner, const char* reason, Node* previous, Node* current, const ENode* expression) {
+    touch(owner, reason);
+    if (!mutations.is_open()) return;
+    mutation("redirect", reason, owner, ",\"expression_id\":" + std::to_string(expression->id) +
+             ",\"before_node_id\":" + std::to_string(previous->id) +
+             ",\"after_node_id\":" + std::to_string(current->id));
+  }
+
+  void orphanedClock(Node* owner, Node* clock) {
+    const char* reason = "native_clock_refers_to_retired_node";
+    touch(owner, reason);
+    if (!mutations.is_open()) return;
+    mutation("unresolved_reference", reason, owner, ",\"clock_node_id\":" + std::to_string(clock->id));
+  }
+
   void erase(Node* node, const char* reason) {
     if (finished || recorded || !pass.deleteOnly || mode != "trace")
       throw std::logic_error("Invalid native DCE deletion lifecycle");
@@ -623,17 +809,21 @@ struct SemanticNodeExchange::Impl {
     };
     for (const auto& edge : before.connections) {
       if (actual.connections.count(edge)) continue;
-      if (!evidence(edge)) throw std::logic_error("Public connection removed without native rewrite evidence");
+      if (!evidence(edge)) throw std::logic_error(pass.instance +
+          ": public connection removed without native rewrite evidence: " + connectionJson(0, edge));
       journal.beforeConnections.emplace(connectionIds.at(edge), edge);
     }
     assignConnectionIds(actual);
     for (const auto& edge : actual.connections) {
       if (before.connections.count(edge)) continue;
       if (pass.deleteOnly) throw std::logic_error("DCE introduced an unexplained public connection");
-      if (!evidence(edge)) throw std::logic_error("Public connection added without native rewrite evidence");
+      if (!evidence(edge)) throw std::logic_error(pass.instance +
+          ": public connection added without native rewrite evidence: " + connectionJson(0, edge));
       journal.afterConnections.emplace(connectionIds.at(edge), edge);
     }
     for (const auto& relation : lineage) {
+      if (std::string_view(relation.relation) == "merge" && !actual.nodes.count(relation.child))
+        continue; // Intermediate representatives are preserved in the ordered native mutation stream.
       if (!journal.beforeNodes.count(relation.parent) || !journal.afterNodes.count(relation.child))
         throw std::logic_error("Native split lineage has no live transaction boundary endpoint");
       journal.lineage.push_back(relation);
@@ -716,7 +906,8 @@ struct SemanticNodeExchange::Impl {
       ordinal = 0;
       const std::string action = !beforeCount ? "add" : !afterCount ? "delete" : "replace";
       const std::vector<std::string> eventReasons(journal.reasons.begin(), journal.reasons.end());
-      row("event", action, "split_array_native_rewrites", nullptr, nullptr, -1,
+      row("event", action, pass.name == "splitArray" ? "split_array_native_rewrites" : "native_node_rewrites",
+          nullptr, nullptr, -1,
           "{\"pass\":" + jsonString(pass.name) + ",\"reasons\":" + jsonArray(eventReasons, jsonString) + '}');
       for (const auto& entry : journal.beforeNodes)
         row("edit", {}, {}, "node", "before", entry.first, nodeJson(entry.second));
@@ -729,7 +920,8 @@ struct SemanticNodeExchange::Impl {
       for (const auto& relation : journal.lineage)
         row("lineage", {}, {}, "node", "before", relation.parent,
             "{\"to_node_id\":" + std::to_string(relation.child) +
-            ",\"relation\":\"split\",\"coordinates\":" + integers(relation.coordinates) + '}');
+            ",\"relation\":" + jsonString(relation.relation) +
+            ",\"coordinates\":" + integers(relation.coordinates) + '}');
     }
     row("footer", {}, {}, nullptr, nullptr, -1,
         "{\"complete\":true,\"replayComplete\":true,\"eventCount\":" + std::to_string(seq) +
@@ -777,6 +969,11 @@ struct SemanticNodeExchange::Impl {
     }
     writeSnapshot(actualAfter, "after.", pass.afterStage, sessionId + "-after");
     writeJournal(*journal);
+    if (mutations.is_open()) {
+      mutations << "{\"record\":\"footer\",\"complete\":true,\"mutation_count\":" << mutationCount << "}\n";
+      mutations.close();
+      checkFile(mutations);
+    }
     finished = true;
   }
 
@@ -812,12 +1009,74 @@ struct SemanticNodeExchange::Impl {
     finished = true;
   }
 
+  void writeRhsSignatures(const std::string& stage, const std::string& namesPath) {
+    const bool all = namesPath == "-";
+    std::unordered_set<std::string> names;
+    if (!all) {
+      std::ifstream input(namesPath);
+      if (!input) throw std::runtime_error("Cannot open RHS name list");
+      for (std::string name; std::getline(input, name);) names.insert(std::move(name));
+      if (input.bad()) throw std::runtime_error("Cannot read RHS name list");
+    }
+    const auto nodes = liveNodes(graph);
+    std::unordered_set<const Node*> selected;
+    if (!all) for (const auto* node : nodes) {
+      if (!names.count(rhsName(node))) continue;
+      selected.insert(node);
+      if (const auto* reference = rhsReference(rhsRoot(node)); reference && !rhsName(reference->nodePtr).empty())
+        selected.insert(reference->nodePtr);
+    }
+
+    std::ofstream out(directory / "rhs-root-signatures.tsv");
+    if (!out) throw std::runtime_error("Cannot open RHS signature table");
+    out << "#meta\t{" << namespaceJson("rhs-root-signature.v2")
+        << ",\"stage\":" << jsonString(stage) << ",\"table\":\"rhs-root-signatures\",\"scope\":"
+        << jsonString(all ? "all" : "selected-plus-direct-sources")
+        << ",\"snapshot_id\":" << jsonString(sessionId + "-snapshot") << "}\n"
+        << "name\tnode_id\texists\troot_op\troot_class\twidth\tsigned\tshape\tnamed_source\tconstant_indices"
+           "\tpredecessor_count\tassignment_count\tconstant\n";
+    const bool beforeWidthInference = stage == "Init" || stage == "SplitArray";
+    size_t count = 0;
+    for (const auto* node : nodes) {
+      if (!all && !selected.count(node)) continue;
+      const auto name = rhsName(node);
+      const auto* root = rhsRoot(node);
+      const auto* reference = rhsReference(root);
+      const auto source = rhsName(reference ? reference->nodePtr : nullptr);
+      out << (name.empty() ? "\\N" : tsv(name)) << '\t' << node->id << "\ttrue\t";
+      if (!root) out << "\\N";
+      else {
+        out << nativeExpressionOpName(root->opType);
+        if (root->nodePtr) out << ":nodePtr";
+      }
+      out << '\t' << rhsClass(root);
+      if (beforeWidthInference) out << "\t\\U\t\\U";
+      else if (node->width < 0) out << "\t\\N\t\\N";
+      else out << '\t' << node->width << '\t' << (node->sign ? "true" : "false");
+      out << '\t' << integers(node->dimension) << '\t'
+          << (source.empty() ? "\\N" : tsv(source)) << '\t';
+      writeRhsIndices(out, reference ? reference : root);
+      out << '\t' << node->prev.size() << '\t' << node->assignTree.size() << '\t'
+          << (root && root->opType == OP_INT ? "true" : "false") << '\n';
+      ++count;
+    }
+    out << "#footer\t{\"complete\":true,\"rowCount\":" << count << "}\n";
+    out.close();
+    checkFile(out);
+  }
+
   void finishSnapshot(const std::string& stage) {
     if (finished || mode != "snapshot") throw std::logic_error("Invalid SemanticNode snapshot lifecycle");
+    if (!globalConfig.SemanticNodeExchangeRhs.empty()) {
+      writeRhsSignatures(stage, globalConfig.SemanticNodeExchangeRhs);
+      finished = true;
+      return;
+    }
     const auto actual = SemanticNodeSnapshot::capture(graph);
     assignConnectionIds(actual);
     writeSnapshot(actual, "", stage, sessionId + "-snapshot");
-    if (globalConfig.SemanticNodeExchangeStage == "F33") {
+    const auto& selection = globalConfig.SemanticNodeExchangeStage;
+    if (selection == "F33" || selection == "F34" || selection == "F34R0" || selection == "F34Alias") {
       // ConstantAnalysis removes constants from execution membership while
       // retaining their source catalog entries. Export the distinction without
       // changing the established public inventory or F32 snapshots.
@@ -829,7 +1088,7 @@ struct SemanticNodeExchange::Impl {
       inputs.insert(graph.input.begin(), graph.input.end());
       outputs.insert(graph.output.begin(), graph.output.end());
       std::ofstream membership(directory / "execution-membership.tsv");
-      if (!membership) throw std::runtime_error("Cannot open F33 execution membership");
+      if (!membership) throw std::runtime_error("Cannot open execution membership");
       membership << "#meta\t{" << namespaceJson() << ",\"snapshot_id\":"
                  << jsonString(sessionId + "-snapshot") << ",\"stage\":" << jsonString(stage)
                  << ",\"table\":\"execution-membership\",\"detail_schema\":\"gsim.f33.membership.v1\"}\n"
@@ -852,7 +1111,7 @@ struct SemanticNodeExchange::Impl {
                  << ",\"sourceCatalog\":" << catalog << "}\n";
       membership.close();
       checkFile(membership);
-      if (count != actual.nodes.size()) throw std::logic_error("F33 membership inventory mismatch");
+      if (count != actual.nodes.size()) throw std::logic_error("Execution membership inventory mismatch");
     }
     finished = true;
   }
@@ -863,8 +1122,37 @@ SemanticNodeExchange::SemanticNodeExchange(graph& graph, const std::string& dire
     impl(std::make_unique<Impl>(graph, directory, mode, inputSha256, pass)) {}
 SemanticNodeExchange::~SemanticNodeExchange() = default;
 void SemanticNodeExchange::touch(Node* node, const char* reason) { impl->touch(node, reason); }
+bool SemanticNodeExchange::hasBeforeNode(const Node* node) const { return impl->before.nodes.count(node->id); }
 void SemanticNodeExchange::split(Node* parent, const std::vector<Node*>& members, const char* reason) {
   impl->split(parent, members, reason);
+}
+void SemanticNodeExchange::bitSlice(Node* parent, Node* member, int low, int width) {
+  impl->bitSlice(parent, member, low, width);
+}
+void SemanticNodeExchange::merge(Node* node, Node* representative, const char* reason) {
+  impl->merge(node, representative, reason);
+}
+void SemanticNodeExchange::retire(Node* node, const char* reason) { impl->retire(node, reason); }
+void SemanticNodeExchange::nodeProperty(Node* node, const char* reason, int before, int after) {
+  impl->nodeProperty(node, reason, before, after);
+}
+void SemanticNodeExchange::lowerConstant(Node* node, const char* reason, const char* literal) {
+  impl->lowerConstant(node, reason, literal);
+}
+void SemanticNodeExchange::foldExpression(Node* owner, const char* reason, const ENode* expression,
+                                         int replacementOp, const char* literal) {
+  impl->foldExpression(owner, reason, expression, replacementOp, literal);
+}
+void SemanticNodeExchange::rewrite(Node* owner, const char* reason, const ENode* before, const ENode* after,
+                                  const ENode* parent, int slot) {
+  impl->rewrite(owner, reason, before, after, parent, slot);
+}
+void SemanticNodeExchange::redirect(Node* owner, const char* reason, Node* before, Node* after,
+                                   const ENode* expression) {
+  impl->redirect(owner, reason, before, after, expression);
+}
+void SemanticNodeExchange::orphanedClock(Node* owner, Node* clock) {
+  impl->orphanedClock(owner, clock);
 }
 void SemanticNodeExchange::erase(Node* node, const char* reason) { impl->erase(node, reason); }
 void SemanticNodeExchange::retain(Node* node, const char* reason, Node* dependency) {

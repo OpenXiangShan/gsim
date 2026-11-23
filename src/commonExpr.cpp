@@ -1,4 +1,5 @@
 #include "common.h"
+#include "SemanticNodeExchange.h"
 #include <cstdint>
 #include <stack>
 
@@ -79,7 +80,7 @@ static bool checkNodeEq (Node* node1, Node* node2) {
   return true;
 }
 
-void ExpTree::replace(std::map<Node*, Node*>& aliasMap) {
+void ExpTree::replace(std::map<Node*, Node*>& aliasMap, SemanticNodeExchange* trace, Node* owner) {
   std::stack<ENode*> s;
   s.push(getRoot());
   if (getlval()) s.push(getlval());
@@ -87,7 +88,10 @@ void ExpTree::replace(std::map<Node*, Node*>& aliasMap) {
     ENode* top = s.top();
     s.pop();
     if (top->getNode() && aliasMap.find(top->getNode()) != aliasMap.end()) {
-      top->nodePtr = aliasMap[top->getNode()];
+      Node* previous = top->getNode();
+      Node* current = aliasMap[previous];
+      if (trace) trace->redirect(owner, "common_expression_operand", previous, current, top);
+      top->nodePtr = current;
     }
     for (ENode* childENode : top->child) {
       if (childENode) s.push(childENode);
@@ -97,6 +101,7 @@ void ExpTree::replace(std::map<Node*, Node*>& aliasMap) {
 
 /* TODO: check common regs */
 void graph::commonExpr() {
+  auto* trace = semanticNodeExchange;
   for (SuperNode* super : sortedSuper) {
     if (super->superType != SUPER_VALID) {
       for (Node* node : super->member) nodeId[node] = node->id;
@@ -153,6 +158,10 @@ void graph::commonExpr() {
       for (size_t i = 1; i < iter.second.size(); i ++) {
         Node* node = iter.second[i];
         aliasMap[node] = aliasNode;
+        if (trace) {
+          trace->merge(node, aliasNode, "common_expression");
+          trace->retire(node, "common_expression");
+        }
         node->status = DEAD_NODE;
       }
     }
@@ -162,14 +171,17 @@ void graph::commonExpr() {
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->status == DEAD_NODE) continue;
-      for (ExpTree* tree : member->assignTree) tree->replace(aliasMap);
-      if (member->resetTree) member->resetTree->replace(aliasMap);
+      if (trace && member->clock && aliasMap.find(member->clock) != aliasMap.end())
+        trace->orphanedClock(member, member->clock);
+      for (ExpTree* tree : member->assignTree) tree->replace(aliasMap, trace, member);
+      if (member->resetTree) member->resetTree->replace(aliasMap, trace, member);
     }
   }
 
 /* update connection */
   removeNodesNoConnect(DEAD_NODE);
   reconnectAll();
+  if (trace) trace->commitPass();
 
   printf("[commonExpr] remove %ld nodes (-> %ld)\n", aliasMap.size(), countNodes());
 

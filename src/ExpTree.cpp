@@ -1,6 +1,7 @@
 #include <stack>
 #include <utility>
 #include "common.h"
+#include "SemanticNodeExchange.h"
 
 void ExpTree::when2mux(int width) {
   if (getRoot()->opType != OP_WHEN || width >= BASIC_WIDTH) return;
@@ -28,7 +29,12 @@ void ExpTree::when2mux(int width) {
 }
 
 /* add OP_CAT or OP_BITS to match expWidth with nodeWidth */
-void ExpTree::matchWidth(int width) {
+void ExpTree::matchWidth(int width, SemanticNodeExchange* trace, Node* owner) {
+  const auto replace = [&](ENode* parent, int slot, ENode* previous, ENode* current) {
+    if (trace) trace->rewrite(owner, "match_assignment_width", previous, current, parent, slot);
+    if (parent) parent->setChild(slot, current);
+    else setRoot(current);
+  };
   std::vector<std::pair<ENode*, int>> allNodes;
   std::stack<ENode*>s;
   /* generate all nodes that need to be updated, passing down to when children */
@@ -64,15 +70,13 @@ void ExpTree::matchWidth(int width) {
           sext->sign = true;
           sext->addVal(width);
           sext->addChild(oldNode);
-          if (iter.first) iter.first->setChild(iter.second, sext);
-          else setRoot(sext);
+          replace(iter.first, iter.second, oldNode, sext);
       } else {
         ENode* pad = new ENode(OP_PAD);
         pad->addVal(width);
         pad->width = width;
         pad->addChild(oldNode);
-        if (iter.first) iter.first->setChild(iter.second, pad);
-        else setRoot(pad);
+        replace(iter.first, iter.second, oldNode, pad);
       }
     } else if (width < oldNode->width) {
       if (oldNode->opType == OP_INVALID) {
@@ -84,8 +88,7 @@ void ExpTree::matchWidth(int width) {
         bits->addVal(width - 1);
         bits->addVal(0);
         bits->addChild(oldNode);
-        if (iter.first) iter.first->setChild(iter.second, bits);
-        else setRoot(bits);
+        replace(iter.first, iter.second, oldNode, bits);
       }
     }
   }
