@@ -12,6 +12,8 @@ class graph;
 class Node;
 class ENode;
 
+void writeInitSourceScopes(graph& graph, const std::string& directory);
+
 struct SemanticNodeDefinition {
   int id;
   std::vector<std::string> path;
@@ -81,7 +83,6 @@ class SemanticNodeExchange {
   void rewrite(Node* owner, const char* reason, const ENode* before, const ENode* after,
                const ENode* parent = nullptr, int slot = -1);
   void redirect(Node* owner, const char* reason, Node* before, Node* after, const ENode* expression);
-  void orphanedClock(Node* owner, Node* clock);
   void erase(Node* node, const char* reason);
   void retain(Node* node, const char* reason, Node* dependency = nullptr);
   void commitPass();

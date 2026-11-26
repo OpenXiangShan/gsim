@@ -110,13 +110,13 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>new                     { yylval->typeRUW = "new"; return token::Ruw; }
 <normal>undefined               { yylval->typeRUW = "undefined"; return token::Ruw; }
 <normal>mem                     { return token::Mem; }
-<normal>smem                    { return token::SMem; }
-<normal>cmem                    { return token::CMem; }
-<normal>write                   { return token::Write; }
-<normal>read                    { return token::Read; }
-<normal>infer                   { return token::Infer; }
+<normal>smem                    { yylval->intVal = lineno(); return token::SMem; }
+<normal>cmem                    { yylval->intVal = lineno(); return token::CMem; }
+<normal>write                   { yylval->intVal = lineno(); return token::Write; }
+<normal>read                    { yylval->intVal = lineno(); return token::Read; }
+<normal>infer                   { yylval->intVal = lineno(); return token::Infer; }
 <normal>mport                   { return token::Mport; }
-<normal>rdwr                    { return token::Rdwr; }
+<normal>rdwr                    { yylval->intVal = lineno(); return token::Rdwr; }
 <normal>{int}                   { yylval->strVal = strdup(yytext); return token::INT; }
 <normal>{rint}                  { yylval->strVal = strdup(yytext); return token::RINT; }
 <normal>{int_dec}               { if (angle_num == 0 && square_num == 0 && parenthesis_num == 0 && bracket_num != 0) { \
@@ -131,24 +131,24 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>reader                  { return token::Reader; }
 <normal>writer                  { return token::Writer; }
 <normal>readwriter              { return token::Readwriter; }
-<normal>wire                    { return token::Wire; }
-<normal>reg                     { return token::Reg; }
-<normal>regreset                { return token::RegReset; }
-<normal>inst                    { return token::Inst; }
+<normal>wire                    { yylval->intVal = lineno(); return token::Wire; }
+<normal>reg                     { yylval->intVal = lineno(); return token::Reg; }
+<normal>regreset                { yylval->intVal = lineno(); return token::RegReset; }
+<normal>inst                    { yylval->intVal = lineno(); return token::Inst; }
 <normal>of                      { return token::Of; }
-<normal>node                    { return token::Node; }
-<normal>invalidate              { return token::Invalidate; }
+<normal>node                    { yylval->intVal = lineno(); return token::Node; }
+<normal>invalidate              { yylval->intVal = lineno(); return token::Invalidate; }
 <normal>attach                  { return token::Attach; }
-<normal>when                    { return token::When; }
+<normal>when                    { yylval->intVal = lineno(); return token::When; }
 <normal>else                    { return token::Else; }
 <normal>stop                    { yylval->intVal = lineno(); return token::Stop; }
 <normal>printf                  { yylval->intVal = lineno(); return token::Printf; }
 <normal>assert                  { yylval->intVal = lineno(); return token::Assert; }
 <normal>skip                    { return token::Skip; }
-<normal>input                   { return token::Input; }
-<normal>output                  { return token::Output; }
-<normal>module                  { return token::Module; }
-<normal>extmodule               { return token::Extmodule; }
+<normal>input                   { yylval->intVal = lineno(); return token::Input; }
+<normal>output                  { yylval->intVal = lineno(); return token::Output; }
+<normal>module                  { yylval->intVal = lineno(); return token::Module; }
+<normal>extmodule               { yylval->intVal = lineno(); return token::Extmodule; }
 <normal>defname                 { return token::Defname; }
 <normal>parameter               { return token::Parameter; }
 <normal>intmodule               { return token::Intmodule; }
@@ -158,14 +158,14 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>version                 { return token::Version; }
 <normal>circuit                 { return token::Circuit; }
 <normal>layer                   { return token::Layer; }
-<normal>connect                 { return token::Connect; }
+<normal>connect                 { yylval->intVal = lineno(); return token::Connect; }
 <normal>public                  { return token::Public; }
-<normal>define                  { return token::Define; }
+<normal>define                  { yylval->intVal = lineno(); return token::Define; }
 <normal>const                   { return token::Const; }
 <normal>{id}                    { yylval->name = strdup(yytext); return token::ID; }
 <normal>{string}                { yylval->strVal = strdup(yytext); return token::String; }
 <normal>"=>"                    { return token::RightArrow; }
-<normal>"<-"                    { return token::Leftarrow; }
+<normal>"<-"                    { yylval->intVal = lineno(); return token::Leftarrow; }
 <normal>"<"                     { angle_num ++; return yytext[0];}
 <normal>">"                     { angle_num --; return yytext[0];}
 <normal>"["                     { square_num ++; return yytext[0];}

@@ -5,6 +5,7 @@
 #include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <unordered_set>
@@ -125,7 +126,10 @@ void writeRhsIndices(std::ostream& out, const ENode* root) {
 
 class BoundaryExtractor {
  public:
-  explicit BoundaryExtractor(graph& graph) {
+  using OrphanedReference = std::function<void(Node* source, Node* owner, const std::string& kind, bool clock)>;
+
+  explicit BoundaryExtractor(graph& graph, OrphanedReference orphanedReference = {})
+      : orphanedReference(std::move(orphanedReference)) {
     for (const char* kind : connectionKinds) result.coverage.emplace(kind, SemanticConnectionCoverage{});
     nodes = liveNodes(graph);
     for (Node* node : nodes)
@@ -144,7 +148,7 @@ class BoundaryExtractor {
       expressionTree(node, node->resetTree);
       if (node->clock) {
         const char* kind = node->type == NODE_EXT ? "external_binding" : "dependency";
-        edge(node->clock, node, kind);
+        edge(node->clock, node, kind, true);
       }
       if (node->type == NODE_REG_SRC) {
         if (node->regNext && node->regNext->type == NODE_REG_DST)
@@ -178,6 +182,7 @@ class BoundaryExtractor {
   }
 
  private:
+  OrphanedReference orphanedReference;
   SemanticNodeSnapshot result;
   std::vector<Node*> nodes;
   std::unordered_set<int> loweredMemories;
@@ -193,12 +198,13 @@ class BoundaryExtractor {
     result.connections.insert({-1, target->id, kind, "unresolved", std::move(candidates), reason});
   }
 
-  void edge(Node* source, Node* target, const std::string& kind) {
+  void edge(Node* source, Node* target, const std::string& kind, bool clock = false) {
     if (!result.nodes.count(target->id))
       throw std::runtime_error("Semantic connection target is outside the live Node inventory: " +
                                target->name + "; kind=" + kind);
     if (!source || !result.nodes.count(source->id)) {
       unresolved(target, kind, {}, "native_reference_outside_live_inventory");
+      if (source && orphanedReference) orphanedReference(source, target, kind, clock);
       return;
     }
     result.connections.insert({source->id, target->id, kind, "resolved", {}, {}});
@@ -376,6 +382,22 @@ void checkFile(const std::ofstream& output) {
 
 } // namespace
 
+void writeInitSourceScopes(graph& graph, const std::string& directory) {
+  std::ofstream scopes(std::filesystem::path(directory) / "init-source-scopes.tsv");
+  if (!scopes || !graph.sourceScopeInventoryComplete)
+    throw std::runtime_error("Cannot write complete GSIM input scope inventory");
+  scopes << "#meta\t{\"schema\":\"gsim.init-scopes.v1\",\"input_sha256\":"
+         << jsonString(globalConfig.NodeEvolutionInputSha256) << "}\n"
+         << "instance_path_json\tmodule\tmodule_line\tinstance_line\tkind\n";
+  for (const auto& scope : graph.sourceScopes) {
+    scopes << tsv(jsonArray(scope.semanticPath, jsonString)) << '\t' << tsv(scope.module) << '\t'
+           << scope.line << '\t' << scope.instanceLine << '\t' << (scope.external ? "external" : "module") << '\n';
+  }
+  scopes << "#footer\t{\"complete\":true,\"rowCount\":" << graph.sourceScopes.size() << "}\n";
+  scopes.close();
+  if (!scopes) throw std::runtime_error("Cannot finish GSIM input scope inventory");
+}
+
 struct SemanticNodeExchange::Impl {
   struct Lineage {
     int parent, child;
@@ -385,6 +407,7 @@ struct SemanticNodeExchange::Impl {
   struct Journal {
     std::map<int, SemanticNodeDefinition> beforeNodes, afterNodes;
     std::map<int, SemanticConnectionDefinition> beforeConnections, afterConnections;
+    std::map<int, unsigned char> afterConnectionReasons;
     std::vector<Lineage> lineage;
     std::set<std::string> reasons;
     size_t afterNodeCount = 0, afterConnectionCount = 0;
@@ -399,6 +422,7 @@ struct SemanticNodeExchange::Impl {
   std::map<SemanticConnectionDefinition, int> connectionIds;
   int nextConnectionId = 1;
   std::set<int> dirty;
+  std::set<std::tuple<int, int, std::string>> orphanedReferences;
   std::vector<Lineage> lineage;
   std::set<std::string> reasons;
   std::unique_ptr<Journal> journal;
@@ -411,6 +435,7 @@ struct SemanticNodeExchange::Impl {
   std::vector<unsigned char> removedConnectionReasons;
   std::vector<std::pair<Node*, int>> removedNodes;
   std::map<std::string, size_t> incompleteConnections;
+  std::vector<Node*> beforeLiveNodes;
   std::ofstream decisions;
   std::ofstream mutations;
   size_t decisionCount = 0;
@@ -444,6 +469,8 @@ struct SemanticNodeExchange::Impl {
       before = SemanticNodeSnapshot::capture(graph);
       assignConnectionIds(before);
       writeSnapshot(before, "before.", pass.beforeStage, sessionId + "-before");
+      if (pass.beforeStage == "Init" && mode == "trace" && !globalConfig.InitSourceTraceDirectory.empty())
+        writeInitNodeOrigins();
       if (mode == "trace" && pass.deleteOnly) {
         indexDeletionBoundaries();
         decisions.open(directory / "decisions.pending");
@@ -457,6 +484,39 @@ struct SemanticNodeExchange::Impl {
                   << ",\"after_snapshot_id\":" << jsonString(sessionId + "-after") << "}\n";
       }
     }
+  }
+
+  void writeInitNodeOrigins() const {
+    std::ofstream out(std::filesystem::path(globalConfig.InitSourceTraceDirectory) / "init-node-origins.tsv");
+    if (!out) throw std::runtime_error("Cannot open GSIM input origin inventory");
+    out << "#meta\t{" << namespaceJson("gsim.init-node-origins.v1")
+        << ",\"snapshot_id\":" << jsonString(sessionId + "-before")
+        << ",\"input_sha256\":" << jsonString(inputSha256) << "}\n"
+        << "node_id\tsource_path_json\tscope_depth\tsource_line\tnative_kind\tsource_kind\tsource_owner_id"
+           "\tstate_pair_id\tlowered_from_id\n";
+    std::map<int, int> replacements;
+    for (const auto& replacement : graph.sourceReplacements)
+      replacements.emplace(replacement.replacementId, replacement.originalId);
+    size_t count = 0;
+    for (const auto* node : liveNodes(graph)) {
+      if (!before.nodes.count(node->id)) continue;
+      ++count;
+      const int line = node->sourceLine >= 0 ? node->sourceLine : node->lineno;
+      const char* kind = node->sourceKind == Node::SourceKind::WhenCondition ? "when-condition" :
+                         node->sourceKind == Node::SourceKind::MemoryReadAddress ? "memory-read-address" :
+                         node->sourceEffectKind.empty() ? "declaration" : node->sourceEffectKind.c_str();
+      const auto replaced = replacements.find(node->id);
+      out << node->id << '\t' << tsv(jsonArray(node->semanticPath, jsonString)) << '\t'
+          << node->semanticScopeDepth << '\t' << (line > 0 ? std::to_string(line) : "\\N") << '\t'
+          << nativeKind(node->type) << '\t' << kind << '\t'
+          << (node->sourceOwnerId >= 0 ? std::to_string(node->sourceOwnerId) : "\\N") << '\t'
+          << (node->regNext ? std::to_string(node->regNext->id) : "\\N") << '\t'
+          << (replaced == replacements.end() ? "\\N" : std::to_string(replaced->second)) << '\n';
+    }
+    if (count != before.nodes.size()) throw std::logic_error("GSIM input origins do not match the Init snapshot");
+    out << "#footer\t{\"complete\":true,\"rowCount\":" << count << "}\n";
+    out.close();
+    if (!out) throw std::runtime_error("Cannot finish GSIM input origin inventory");
   }
 
   template<typename Apply>
@@ -483,10 +543,21 @@ struct SemanticNodeExchange::Impl {
   void indexDeletionBoundaries() {
     const size_t capacity = before.nodes.empty() ? 0 : static_cast<size_t>(before.nodes.rbegin()->first) + 1;
     originalNodes.resize(capacity);
+    for (const auto& node : before.nodes) originalNodes[node.first] = &node.second;
+    beforeLiveNodes.resize(capacity);
+    const auto record = [&](Node* node) {
+      if (node && originalNode(node->id))
+        beforeLiveNodes[node->id] = node;
+    };
+    for (Node* node : graph.allNodes) record(node);
+    for (Node* node : graph.memory) record(node);
+    for (Node* node : graph.external) record(node);
+    for (const auto& entry : graph.splitArraySources())
+      for (Node* node : entry.second) record(node);
+    for (const auto& slice : graph.bitSliceSources) record(slice.member);
     deleted.resize(capacity);
     incidentOffsets.resize(capacity + 1);
     removedConnectionReasons.resize(nextConnectionId);
-    for (const auto& node : before.nodes) originalNodes[node.first] = &node.second;
     for (const char* kind : connectionKinds) incompleteConnections.emplace(kind, 0);
     for (const auto& entry : connectionIds) {
       incidentNodes(entry.first, [&](int node) { ++incidentOffsets.at(static_cast<size_t>(node) + 1); });
@@ -700,11 +771,16 @@ struct SemanticNodeExchange::Impl {
              ",\"after_node_id\":" + std::to_string(current->id));
   }
 
-  void orphanedClock(Node* owner, Node* clock) {
-    const char* reason = "native_clock_refers_to_retired_node";
+  void recordOrphanedReference(Node* source, Node* owner, const std::string& kind, bool clock) {
+    if (!dirty.count(source->id) ||
+        (source->status != DEAD_NODE && source->status != SPLITTED_NODE) ||
+        !before.connections.count({source->id, owner->id, kind, "resolved", {}, {}})) return;
+    if (!orphanedReferences.emplace(source->id, owner->id, kind).second) return;
+    const char* reason = clock ? "native_clock_refers_to_retired_node" : "native_operand_refers_to_retired_node";
     touch(owner, reason);
-    if (!mutations.is_open()) return;
-    mutation("unresolved_reference", reason, owner, ",\"clock_node_id\":" + std::to_string(clock->id));
+    mutation("unresolved_reference", reason, owner,
+             std::string(clock ? ",\"clock_node_id\":" : ",\"source_node_id\":") +
+             std::to_string(source->id) + ",\"connection_kind\":" + jsonString(kind));
   }
 
   void erase(Node* node, const char* reason) {
@@ -758,12 +834,48 @@ struct SemanticNodeExchange::Impl {
         throw std::logic_error("Native DCE deletion did not retire its original Node");
       result.beforeNodes.emplace(deletion.second, *originalNodes[deletion.second]);
     }
+    std::map<SemanticConnectionDefinition, unsigned char> exposed;
+    const auto markExposed = [&](SemanticConnectionDefinition edge, unsigned char reason) {
+      const auto [entry, inserted] = exposed.emplace(std::move(edge), reason);
+      if (!inserted) entry->second = std::min(entry->second, reason);
+    };
     for (const auto* connection : removedConnections) {
       result.beforeConnections.emplace(connection->second, connection->first);
-      auto& coverage = result.coverageSummary.coverage.at(connection->first.kind);
-      if (connection->first.resolution == "resolved") --coverage.resolved;
+      const auto& edge = connection->first;
+      auto& coverage = result.coverageSummary.coverage.at(edge.kind);
+      if (edge.resolution == "resolved") --coverage.resolved;
       else --coverage.unresolved;
-      incompleteKinds(connection->first, [&](const std::string& kind) { --incompleteConnections.at(kind); });
+      incompleteKinds(edge, [&](const std::string& kind) { --incompleteConnections.at(kind); });
+      if (deletionReason(edge.target)) continue;
+      if (edge.resolution == "resolved" && deletionReason(edge.source)) {
+        const Node* target = beforeLiveNodes.at(edge.target);
+        if (!target) throw std::logic_error("DCE connection target has no original Node");
+        // DCE updates scheduling and storage membership but preserves native
+        // clock operands, including those on unscheduled constant registers.
+        if (target->clock && target->clock->id == edge.source &&
+            edge.kind == (target->type == NODE_EXT ? "external_binding" : "dependency")) {
+          markExposed({-1, edge.target, edge.kind, "unresolved", {}, "native_reference_outside_live_inventory"},
+                      deletionReason(edge.source));
+        }
+      } else if (edge.resolution == "unresolved") {
+        auto pruned = edge;
+        pruned.candidates.erase(std::remove_if(pruned.candidates.begin(), pruned.candidates.end(),
+            [&](int candidate) { return deletionReason(candidate) != 0; }), pruned.candidates.end());
+        markExposed(std::move(pruned), removedConnectionReasons.at(connection->second));
+      }
+    }
+    for (const auto& [edge, reason] : exposed) {
+      const auto existing = connectionIds.find(edge);
+      if (existing != connectionIds.end() && !removedConnectionReasons.at(existing->second)) continue;
+      if (existing != connectionIds.end())
+        throw std::logic_error("DCE would reuse a retired connection identity");
+      const int id = nextConnectionId++;
+      connectionIds.emplace(edge, id);
+      result.afterConnections.emplace(id, edge);
+      result.afterConnectionReasons.emplace(id, reason);
+      ++result.afterConnectionCount;
+      ++result.coverageSummary.coverage.at(edge.kind).unresolved;
+      incompleteKinds(edge, [&](const std::string& kind) { ++incompleteConnections.at(kind); });
     }
     for (auto& entry : result.coverageSummary.coverage)
       entry.second.complete = incompleteConnections.at(entry.first) == 0;
@@ -838,8 +950,15 @@ struct SemanticNodeExchange::Impl {
     for (const auto& entry : journal.afterNodes) nodes.emplace(entry);
     for (const auto& entry : journal.beforeConnections) connections.erase(entry.second);
     for (const auto& entry : journal.afterConnections) connections.insert(entry.second);
-    if (nodes != actual.nodes || connections != actual.connections)
-      throw std::logic_error("Native SemanticNode journal does not reconstruct the independent actual snapshot");
+    if (nodes != actual.nodes || connections != actual.connections) {
+      const auto expected = std::mismatch(connections.begin(), connections.end(),
+                                          actual.connections.begin(), actual.connections.end());
+      throw std::logic_error(pass.instance + ": native journal replay mismatch, nodes " +
+          std::to_string(nodes.size()) + "/" + std::to_string(actual.nodes.size()) + ", connections " +
+          std::to_string(connections.size()) + "/" + std::to_string(actual.connections.size()) +
+          "; first replay " + (expected.first == connections.end() ? "none" : connectionJson(0, *expected.first)) +
+          "; first actual " + (expected.second == actual.connections.end() ? "none" : connectionJson(0, *expected.second)));
+    }
     for (const auto& edge : connections) {
       if (!nodes.count(edge.target) || (edge.source >= 0 && !nodes.count(edge.source)))
         throw std::logic_error("Reconstructed public connection has a dead endpoint");
@@ -889,7 +1008,9 @@ struct SemanticNodeExchange::Impl {
       for (size_t reason = 1; reason < deletionReasons.size(); ++reason) {
         ++seq;
         ordinal = 0;
-        row("event", "delete", deletionReasons[reason], nullptr, nullptr, -1,
+        const bool exposesConnection = std::any_of(journal.afterConnectionReasons.begin(),
+            journal.afterConnectionReasons.end(), [&](const auto& entry) { return entry.second == reason; });
+        row("event", exposesConnection ? "replace" : "delete", deletionReasons[reason], nullptr, nullptr, -1,
             "{\"pass\":" + jsonString(pass.name) + '}');
         for (const auto& entry : journal.beforeNodes)
           if (deletionReason(entry.first) == reason)
@@ -897,6 +1018,9 @@ struct SemanticNodeExchange::Impl {
         for (const auto& entry : journal.beforeConnections)
           if (edgeReason(entry.second) == reason)
             row("edit", {}, {}, "connection", "before", entry.first, connectionJson(entry.first, entry.second));
+        for (const auto& entry : journal.afterConnections)
+          if (journal.afterConnectionReasons.at(entry.first) == reason)
+            row("edit", {}, {}, "connection", "after", entry.first, connectionJson(entry.first, entry.second));
       }
     }
     const size_t beforeCount = journal.beforeNodes.size() + journal.beforeConnections.size();
@@ -943,7 +1067,10 @@ struct SemanticNodeExchange::Impl {
       if (pass.deleteOnly) {
         journal = std::make_unique<Journal>(commitDeletion());
       } else {
-        const auto committed = SemanticNodeSnapshot::capture(graph);
+        const auto committed = BoundaryExtractor(graph,
+            [this](Node* source, Node* owner, const std::string& kind, bool clock) {
+              recordOrphanedReference(source, owner, kind, clock);
+            }).capture();
         journal = std::make_unique<Journal>(commit(committed));
         verify(*journal, committed);
       }
@@ -1150,9 +1277,6 @@ void SemanticNodeExchange::rewrite(Node* owner, const char* reason, const ENode*
 void SemanticNodeExchange::redirect(Node* owner, const char* reason, Node* before, Node* after,
                                    const ENode* expression) {
   impl->redirect(owner, reason, before, after, expression);
-}
-void SemanticNodeExchange::orphanedClock(Node* owner, Node* clock) {
-  impl->orphanedClock(owner, clock);
 }
 void SemanticNodeExchange::erase(Node* node, const char* reason) { impl->erase(node, reason); }
 void SemanticNodeExchange::retain(Node* node, const char* reason, Node* dependency) {

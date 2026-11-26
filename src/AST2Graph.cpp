@@ -7,6 +7,8 @@
 #include <stack>
 #include <map>
 #include <algorithm>
+#include <filesystem>
+#include <stdexcept>
 #include <utility>
 
 /* check the node type and children num */
@@ -47,6 +49,19 @@ static std::set<std::string> moduleInstances;
 static std::set<Node*> stmtsNodes;
 
 static std::map<std::string, std::pair<std::vector<Node*>, std::vector<AggrParentNode*>>> memoryMap;
+static std::ofstream initSourceAssignments;
+static size_t initSourceAssignmentCount = 0;
+
+static void recordInitAssignment(const Node* node, const PNode* statement, const char* kind, bool lowered = true) {
+  if (!initSourceAssignments.is_open()) return;
+  initSourceAssignments << node->id << '\t' << statement->sourceLine << '\t' << kind << '\t'
+                        << (lowered ? "lowered" : "ignored-existing-driver") << '\n';
+  ++initSourceAssignmentCount;
+}
+
+static void recordInitDeclaration(Node* node, const PNode* declaration) {
+  if (initSourceAssignments.is_open()) node->sourceLine = declaration->sourceLine;
+}
 
 static inline void typeCheck(PNode* node, const int expect[], int size, int minChildNum, int maxChildNum) {
   const int* expectEnd = expect + size;
@@ -269,6 +284,7 @@ TypeInfo* visitPort(graph* g, PNode* port, PNodeType modType) {
     node->updateInfo(info);
     info->add(node, false);
   }
+  for (const auto& entry : info->aggrMember) recordInitDeclaration(entry.first, port);
   prefix_pop();
   return info;
 }
@@ -547,17 +563,19 @@ void visitExtModule(graph* g, PNode* module) {
     PNode* ports = module->getChild(0);
     Assert(ports->getChildNum() == 4, "invalid childNum %d for clock gate", ports->getChildNum());
     Assert(ports->getChild(0)->name == "TE" && ports->getChild(1)->name == "E" && ports->getChild(2)->name == "CK" && ports->getChild(3)->name == "Q", "invalid clockgate ports");
-    auto addGatePort = [&](std::string name, bool isClock) {
+    auto addGatePort = [&](const PNode* port, bool isClock) {
+      const auto& name = port->name;
       Node* node = allocNode(NODE_OTHERS, prefixName(SEP_MODULE, name), module->lineno);
+      recordInitDeclaration(node, port);
       node->semanticPath.push_back(name);
       node->width = 1; node->sign = false; node->isClock = isClock;
       addSignal(node->name, node);
       return node;
     };
-    Node* Q = addGatePort("Q", true);
-    Node* CK = addGatePort("CK", true);
-    Node* E = addGatePort("E", false);
-    Node* TE = addGatePort("TE", false);
+    Node* Q = addGatePort(ports->getChild(3), true);
+    Node* CK = addGatePort(ports->getChild(2), true);
+    Node* E = addGatePort(ports->getChild(1), false);
+    Node* TE = addGatePort(ports->getChild(0), false);
     TE->width = 1; TE->sign = false; TE->isClock = false;
     ENode* gateAnd = new ENode(OP_AND);
     ENode* gateOr = new ENode(OP_OR);
@@ -568,6 +586,7 @@ void visitExtModule(graph* g, PNode* module) {
     Q->valTree = new ExpTree(gateAnd, Q);
   } else {
     Node* extNode = allocNode(NODE_EXT, module->name, module->lineno);
+    recordInitDeclaration(extNode, module);
     extNode->extraInfo = module->getExtra(0);
     addSignal(extNode->name, extNode);
     PNode* ports = module->getChild(0);
@@ -622,11 +641,13 @@ void visitWireDef(graph* g, PNode* wire) {
   TypeInfo* info = visitType(g, wire->getChild(0), NODE_OTHERS);
 
   for (auto entry : info->aggrMember) {
+    recordInitDeclaration(entry.first, wire);
     addSignal(entry.first->name, entry.first);
   }
   for (AggrParentNode* aggr : info->aggrParent) addAggr(aggr->name, aggr);
   if (!info->isAggr()) {
     Node* node = allocNode(NODE_OTHERS, topPrefix(), wire->lineno);
+    recordInitDeclaration(node, wire);
     node->updateInfo(info);
     addSignal(node->name, node);
   }
@@ -656,6 +677,7 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
   // add reg_src and red_dst to all signals
   for (auto entry : info->aggrMember) {
     Node* src = entry.first;
+    recordInitDeclaration(src, reg);
     g->addReg(src);
     Node* dst = src->dup();
     dst->type = NODE_REG_DST;
@@ -706,7 +728,7 @@ static Node* allocAddrNode(graph* g, Node* port) {
   ENode* addr_enode = port->memTree->getRoot()->getChild(0);
   Node* addr_src = allocNode(NODE_REG_SRC, format("%s%s%s", port->name.c_str(), SEP_AGGR, "ADDR"), port->lineno);
   addr_src->sourceKind = Node::SourceKind::MemoryReadAddress;
-  addr_src->sourceLine = port->lineno;
+  addr_src->sourceLine = initSourceAssignments.is_open() ? port->sourceLine : port->lineno;
   addr_src->sourceOwnerId = port->id;
   addr_src->semanticPath = port->semanticPath;
   addr_src->semanticScopeDepth = port->semanticScopeDepth;
@@ -746,6 +768,7 @@ static Node* visitChirrtlPort(graph* g, PNode* port, int width, int depth, bool 
   } else TODO();
 
   Node* ret = allocNode(type, topPrefix() + suffix, port->lineno);
+  recordInitDeclaration(ret, port);
   // Rebase the original memory leaf path onto the actual mport declaration.
   ret->semanticPath.insert(ret->semanticPath.end(),
       node->semanticPath.begin() + node->semanticScopeDepth + 1, node->semanticPath.end());
@@ -839,6 +862,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
       entry.first->semanticShapeFieldDepths.erase(entry.first->semanticShapeFieldDepths.begin());
       auto* node = entry.first;
       node->type = NODE_MEMORY;
+      recordInitDeclaration(node, mem);
       node->extraInfo = ruw;
       memoryMap[topPrefix()].first.push_back(node);
       g->memory.push_back(node);
@@ -847,6 +871,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
     memoryMap[topPrefix()].second = type->aggrParent;
   } else {
     auto* memNode = allocNode(NODE_MEMORY, topPrefix(), mem->lineno);
+    recordInitDeclaration(memNode, mem);
     memNode->extraInfo = ruw;
     memoryMap[topPrefix()] = std::make_pair(std::vector<Node*>{memNode}, std::vector<AggrParentNode*>());
     g->memory.push_back(memNode);
@@ -869,8 +894,10 @@ void visitInst(graph* g, PNode* inst) {
   const int previousScopeDepth = semanticScopeDepth;
   semanticScopeDepth = static_cast<int>(semanticPrefix.size());
   moduleInstances.insert(topPrefix());
-  g->sourceScopes.push_back({topPrefix(), module->name, module->lineno, inst->lineno, module->type == P_EXTMOD,
-                             semanticPrefix});
+  g->sourceScopes.push_back({topPrefix(), module->name,
+                             initSourceAssignments.is_open() ? module->sourceLine : module->lineno,
+                             initSourceAssignments.is_open() ? inst->sourceLine : inst->lineno,
+                             module->type == P_EXTMOD, semanticPrefix});
   switch(module->type) {
     case P_MOD: visitModule(g, module); break;
     case P_EXTMOD: visitExtModule(g, module); break;
@@ -957,6 +984,8 @@ void visitNode(graph* g, PNode* node) {
     AggrParentNode* aggrNode = allocNodeFromAggr(g, exp->getParent());
     Assert(aggrNode->size() == exp->getAggrNum(), "aggrMember num %d tree num %d", aggrNode->size(), exp->getAggrNum());
     for (int i = 0; i < aggrNode->size(); i ++) {
+      recordInitDeclaration(aggrNode->member[i].first, node);
+      recordInitAssignment(aggrNode->member[i].first, node, "node-expression");
       aggrNode->member[i].first->valTree = new ExpTree(exp->getAggr(i), aggrNode->member[i].first);
       aggrNode->member[i].first->dimension.clear();
       std::vector<int> dims = exp->getAggr(i)->getDim();
@@ -967,11 +996,13 @@ void visitNode(graph* g, PNode* node) {
     addAggr(aggrNode->name, aggrNode);
   } else {
     Node* n = allocNode(NODE_OTHERS, topPrefix(), node->lineno);
+    recordInitDeclaration(n, node);
     std::vector<int> dims = exp->getExpRoot()->getDim();
     n->dimension.insert(n->dimension.end(), dims.begin(), dims.end());
     n->semanticShapeFieldDepths.assign(dims.size(), 0);
 
     n->valTree = new ExpTree(exp->getExpRoot(), n);
+    recordInitAssignment(n, node, "node-expression");
     addSignal(n->name, n);
   }
   prefix_pop();
@@ -990,6 +1021,7 @@ void visitConnect(graph* g, PNode* connect) {
       if (ref->getFlip(i)) continue;
       Node* node = ref->getAggr(i)->getNode();
       ExpTree* valTree = new ExpTree(exp->getExpRoot()->dup(), ref->getAggr(i));
+      recordInitAssignment(node, connect, "invalidate", node->isArray() || !node->valTree);
       if (node->isArray()) {
         node->addArrayVal(valTree);
         if (exp->isInvalid()) {
@@ -1006,17 +1038,21 @@ void visitConnect(graph* g, PNode* connect) {
         if (!node) TODO(); // like a <= mux(cond, b, c)
 
         ExpTree* valTree = new ExpTree(ref->getAggr(i), exp->getAggr(i));
+        recordInitAssignment(node, connect, "connect");
         if (node->isArray()) node->addArrayVal(valTree);
         else node->valTree = valTree;
       } else {
         Node* node = ref->getAggr(i)->getNode();
         ExpTree* valTree = new ExpTree(exp->getAggr(i), ref->getAggr(i));
+        recordInitAssignment(node, connect, "connect");
         if (node->isArray()) node->addArrayVal(valTree);
         else node->valTree = valTree;
       }
     }
   } else {
     Node* node = ref->getExpRoot()->getNode();
+    recordInitAssignment(node, connect, exp->isInvalid() ? "invalidate" : "connect",
+                         !exp->isInvalid() || node->isArray() || !node->valTree);
     if (exp->isInvalid()) {
       if (!node->isArray() && node->valTree) return;
     }
@@ -1058,12 +1094,14 @@ void visitPartialConnect(graph* g, PNode* connect) {
       ExpTree* valTree = new ExpTree(refENode, expENode);
       Node* expNode = expENode->getNode();
       if(!expNode) TODO();
+      recordInitAssignment(expNode, connect, "partial-connect");
       if (expNode->isArray()) expNode->addArrayVal(valTree);
       else expNode->valTree = valTree;
     } else {
       ExpTree* valTree = new ExpTree(expENode, refENode);
       Node* refNode = refENode->getNode();
       if(!refNode) TODO();
+      recordInitAssignment(refNode, connect, "partial-connect");
       if (refNode->isArray()) refNode->addArrayVal(valTree);
       else refNode->valTree = valTree;
     }
@@ -1189,6 +1227,7 @@ void whenConnect(graph* g, Node* node, ENode* lvalue, ENode* rvalue, PNode* conn
     printf("connect lineno %d\n", connect->lineno);
     TODO();
   }
+  recordInitAssignment(node, connect, rvalue->opType == OP_INVALID ? "when-invalidate" : "when-connect");
   ExpTree* valTree = nullptr;
   ENode* whenNode;
   size_t connectDepth = (node->type == NODE_WRITER || node->type == NODE_INFER || node->type == NODE_READWRITER) ? 0 : node->whenDepth;
@@ -1373,7 +1412,7 @@ void visitWhenStmts(graph* g, PNode* stmts) {
 Node* allocCondNode(ASTExpTree* condExp, PNode* when) {
   Node* cond = allocNode(NODE_OTHERS, prefixName(SEP_MODULE, "WHEN_COND_" + std::to_string(when->lineno)), when->lineno);
   cond->sourceKind = Node::SourceKind::WhenCondition;
-  cond->sourceLine = when->lineno;
+  cond->sourceLine = initSourceAssignments.is_open() ? when->sourceLine : when->lineno;
   cond->semanticPath.push_back("when@" + std::to_string(when->lineno));
   cond->valTree = new ExpTree(condExp->getExpRoot(), cond);
   addSignal(cond->name, cond);
@@ -1551,7 +1590,9 @@ void visitStmts(graph* g, PNode* stmts) {
 */
 void visitTopModule(graph* g, PNode* topModule) {
   TYPE_CHECK(topModule, 2, 2, P_MOD);
-  g->sourceScopes.push_back({"", topModule->name, topModule->lineno, -1, false, {}});
+  g->sourceScopes.push_back({"", topModule->name,
+                             initSourceAssignments.is_open() ? topModule->sourceLine : topModule->lineno,
+                             -1, false, {}});
   visitTopPorts(g, topModule->getChild(0));
   visitStmts(g, topModule->getChild(1));
 }
@@ -1626,6 +1667,14 @@ static ExpTree* allocRWcond(graph* g, Node* node) {
 graph* AST2Graph(PNode* root) {
   graph* g = new graph();
   g->name = root->name;
+  if (!globalConfig.InitSourceTraceDirectory.empty()) {
+    initSourceAssignments.open(std::filesystem::path(globalConfig.InitSourceTraceDirectory) / "init-source-assignments.tsv");
+    if (!initSourceAssignments) throw std::runtime_error("Cannot open GSIM input assignment trace");
+    initSourceAssignments << "#meta\t{\"schema\":\"gsim.init-assignments.v1\",\"input_sha256\":\""
+                          << globalConfig.NodeEvolutionInputSha256 << "\"}\n"
+                          << "target_source_node_id\tsource_line\tkind\tlowering\n";
+    initSourceAssignmentCount = 0;
+  }
 
   PNode* topModule = NULL;
 
@@ -1839,6 +1888,11 @@ graph* AST2Graph(PNode* root) {
     return a.path < b.path;
   });
   g->sourceScopeInventoryComplete = true;
+  if (initSourceAssignments.is_open()) {
+    initSourceAssignments << "#footer\t{\"complete\":true,\"rowCount\":" << initSourceAssignmentCount << "}\n";
+    initSourceAssignments.close();
+    if (!initSourceAssignments) throw std::runtime_error("Cannot finish GSIM input assignment trace");
+  }
   return g;
 }
 

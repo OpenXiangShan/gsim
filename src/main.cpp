@@ -273,7 +273,10 @@ static void startStageTrace(graph* g, std::string_view stage) {
   if (stage == "RemoveDeadNodes") stage = "RemoveDeadNodes0";
   const auto* info = findTracePass(stage);
   const auto& selection = globalConfig.SemanticNodeExchangePass;
-  const bool pipeline = selection == "pipeline";
+  constexpr std::string_view resumePrefix = "pipeline-from-";
+  const bool tail = std::string_view(selection).substr(0, resumePrefix.size()) == resumePrefix;
+  const auto* first = tail ? findTracePass(std::string_view(selection).substr(resumePrefix.size())) : nullptr;
+  const bool pipeline = selection == "pipeline" || (tail && first && (!info || info >= first));
   const bool lastDce = stage == "RemoveDeadNodes3";
   if ((!info && !lastDce) || (!pipeline &&
       (info ? selection != info->directory && selection != info->pass.afterStage &&
@@ -464,11 +467,12 @@ static void printUsage(const char* ProgName) {
             << "      --dump-split-array-map=PATH Dump original array Nodes to their split members.\n"
             << "      --trace-node-evolution=PATH Trace native splitArray decisions and source geometry as JSONL.\n"
             << "      --trace-alias-analysis=PATH Trace AliasAnalysis native node migrations as JSONL.\n"
+            << "      --trace-init-sources=DIR    Record FIRRTL origins and assignments for the pipeline's Init inventory.\n"
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
             << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
             << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), DetectLoop, TopoSort, InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1, ConstantAnalysis, RemoveDeadNodes2, AliasAnalysis, PatternDetect, CommonExpr, RemoveDeadNodes3; F32 writes P0-P4; F33 writes Q0-Q2; F34 writes R0-R4; F34R0 writes R0; F34Alias writes R0-R1.\n"
-            << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, pipeline, or a native pass stage from SplitArray through RemoveDeadNodes3.\n"
+            << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, pipeline, pipeline-from-PASS, or a native pass stage.\n"
             << "      --semantic-node-exchange-rhs=FILE Export only RHS signatures, for FILE names plus direct sources (empty argument selects all).\n"
             << "      --timing-output=PATH        Write monotonic pass/boundary wall-time JSONL.\n"
             << "      --stage-events=PATH         Append flushed native F33 or F34 start/end events.\n"
@@ -512,6 +516,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_DUMP_SPLIT_ARRAY_MAP,
     OPT_TRACE_NODE_EVOLUTION,
     OPT_TRACE_ALIAS_ANALYSIS,
+    OPT_TRACE_INIT_SOURCES,
     OPT_TRACE_INPUT_SHA256,
     OPT_DUMP_EXPRESSIONS,
     OPT_DUMP_EXPRESSION_IDS,
@@ -551,6 +556,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"dump-split-array-map", required_argument, nullptr, 0},
       {"trace-node-evolution", required_argument, nullptr, 0},
       {"trace-alias-analysis", required_argument, nullptr, 0},
+      {"trace-init-sources", required_argument, nullptr, 0},
       {"trace-input-sha256", required_argument, nullptr, 0},
       {"dump-expressions", required_argument, nullptr, 0},
       {"dump-expression-ids", required_argument, nullptr, 0},
@@ -651,6 +657,10 @@ static char* parseCommandLine(int argc, char** argv) {
                   }
                   globalConfig.AliasAnalysisTracePath = optarg;
                   break;
+                case OPT_TRACE_INIT_SOURCES:
+                  Assert(optarg[0] != '\0', "Init source trace directory must not be empty");
+                  globalConfig.InitSourceTraceDirectory = optarg;
+                  break;
                 case OPT_TRACE_INPUT_SHA256: {
                   const std::string digest(optarg);
                   if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
@@ -712,14 +722,20 @@ static char* parseCommandLine(int argc, char** argv) {
                          globalConfig.SemanticNodeExchangeStage == "F33" ||
                          globalConfig.SemanticNodeExchangeStage == "F32", "Invalid SemanticNode exchange stage %s", optarg);
                   break;
-                case OPT_SEMANTIC_NODE_EXCHANGE_PASS:
+                case OPT_SEMANTIC_NODE_EXCHANGE_PASS: {
                   globalConfig.SemanticNodeExchangePass = optarg;
+                  const std::string_view selector(optarg);
+                  constexpr std::string_view resumePrefix = "pipeline-from-";
+                  const bool resume = selector.substr(0, resumePrefix.size()) == resumePrefix &&
+                      findTracePass(selector.substr(resumePrefix.size()));
                   Assert(globalConfig.SemanticNodeExchangePass == "splitArray" ||
                          findTracePass(globalConfig.SemanticNodeExchangePass) ||
                          globalConfig.SemanticNodeExchangePass == "RemoveDeadNodes3" ||
                          globalConfig.SemanticNodeExchangePass == "dce-3" ||
-                         globalConfig.SemanticNodeExchangePass == "pipeline", "Invalid SemanticNode exchange pass %s", optarg);
+                         globalConfig.SemanticNodeExchangePass == "pipeline" || resume,
+                         "Invalid SemanticNode exchange pass %s", optarg);
                   break;
+                }
                 case OPT_SEMANTIC_NODE_EXCHANGE_RHS:
                   globalConfig.SemanticNodeExchangeRhs = *optarg ? optarg : "-";
                   break;
@@ -895,6 +911,15 @@ int main(int argc, char** argv) {
   const char *InputFileName = parseCommandLine(argc, argv);
   Assert(globalConfig.StageEvents.empty() || !globalConfig.RunId.empty(),
          "Stage events require --run-id");
+  if (!globalConfig.InitSourceTraceDirectory.empty()) {
+    Assert(globalConfig.SemanticNodeExchangePass == "pipeline" &&
+               globalConfig.SemanticNodeExchangeMode == "trace" &&
+               !globalConfig.SemanticNodeExchangePath.empty() &&
+               !globalConfig.NodeEvolutionInputSha256.empty() &&
+               globalConfig.StopAfterStage != "Init" && globalConfig.CalibrationBatch == 1,
+           "Init source trace requires a single traced pipeline and an input SHA256");
+    std::filesystem::create_directories(globalConfig.InitSourceTraceDirectory);
+  }
   if (globalConfig.SemanticNodeExchangeStage == "F32") {
     Assert(globalConfig.SemanticNodeExchangeMode == "snapshot" &&
            !globalConfig.SemanticNodeExchangePath.empty(),
@@ -933,6 +958,8 @@ int main(int argc, char** argv) {
   munmap(strbuf, mapSize);
 
   FUNC_WRAPPER(g = AST2Graph(globalRoot), "Init");
+  if (!globalConfig.InitSourceTraceDirectory.empty())
+    writeInitSourceScopes(*g, globalConfig.InitSourceTraceDirectory);
 
   FUNC_TRACED_TIMER(g->splitArray(), "SplitArray");
   if (handleStageBoundary(g, "SplitArray", dumpIdx)) return 0;

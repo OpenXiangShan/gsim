@@ -18,6 +18,7 @@ struct Config {
   std::string SplitArrayMapPath;
   std::string NodeEvolutionTracePath;
   std::string AliasAnalysisTracePath;
+  std::string InitSourceTraceDirectory;
   std::string NodeEvolutionInputSha256;
   std::string SemanticNodeExchangePath;
   std::string SemanticNodeExchangeMode = "trace";

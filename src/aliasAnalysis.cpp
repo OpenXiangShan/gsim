@@ -167,8 +167,6 @@ void graph::aliasAnalysis() {
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->status == DEAD_NODE) continue;
-      if (exchange && member->clock && aliasMap.find(member->clock) != aliasMap.end())
-        exchange->orphanedClock(member, member->clock);
       bool changed = false;
       for (ExpTree* tree : member->assignTree) changed |= tree->replace(aliasMap, exchange, member);
       if (member->resetTree) changed |= member->resetTree->replace(aliasMap, exchange, member);

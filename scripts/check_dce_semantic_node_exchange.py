@@ -37,6 +37,9 @@ def main():
             assert set(report['actions']) <= {'delete'}
             assert report['decisions'] > 0
     assert verify_bundle(work / 'synthetic/empty')['events'] == 0
+    retired_clock = verify_bundle(work / 'synthetic/retired-clock')
+    assert retired_clock['replay_exact'] is True
+    assert retired_clock['actions'] == {'replace': 1}
     for stage in ('SplitArray', 'InferAllWidth', 'RemoveDeadNodes0'):
         traced = list((work / 'pipeline').glob(f'*{stage}.json'))
         plain = list((work / 'plain').glob(f'*{stage}.json'))

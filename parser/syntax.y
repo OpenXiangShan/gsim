@@ -72,15 +72,14 @@ static char* emptyStr = NULL;
 %token <typeOP> E2OP E1OP E1I1OP E1I2OP  
 %token <typeRUW> Ruw
 %token <strVal> Info
-%token Flip Mux Validif Invalidate Mem SMem CMem Wire Reg RegReset Inst Of Node Attach
-%token When Else Skip Input Output
-%token <intVal> Stop Printf Assert Intrinsic
-%token Module Extmodule Defname Parameter Intmodule Circuit Connect Public
-%token Define Const
+%token Flip Mux Validif Mem Of Attach Else Skip Defname Parameter Intmodule Circuit Public Const
+%token <intVal> Stop Printf Assert Intrinsic Invalidate SMem CMem Wire Reg RegReset Inst Node
+%token <intVal> When Input Output Module Extmodule Connect Define
 %token Firrtl Version INDENT DEDENT
 %token RightArrow "=>"
-%token Leftarrow "<-"
-%token DataType Depth ReadLatency WriteLatency ReadUnderwrite Reader Writer Readwriter Write Read Infer Rdwr Mport
+%token <intVal> Leftarrow "<-"
+%token DataType Depth ReadLatency WriteLatency ReadUnderwrite Reader Writer Readwriter Mport
+%token <intVal> Write Read Infer Rdwr
 %token Layer Layerblock
 %token Cat
 /* internal node */
@@ -218,15 +217,15 @@ reference: ALLID  { $$ = newNode(P_REF, synlineno(), $1, 0); }
 chirrtl_memory_datatype: type { $$ = newNode(P_DATATYPE, synlineno(), NULL, 1, $1); }
                        ;
 
-chirrtl_memory : SMem ALLID ':' chirrtl_memory_datatype Ruw info            { $$ = newNode(P_SEQ_MEMORY , synlineno(), /*info*/$6, /*name*/$2, 1, /* DataType */ $4); $$->appendExtraInfo($5); }
-               | SMem ALLID ':' chirrtl_memory_datatype info                { $$ = newNode(P_SEQ_MEMORY , synlineno(), /*info*/$5, /*name*/$2, 1, /* DataType */ $4); }
-               | CMem ALLID ':' chirrtl_memory_datatype info                { $$ = newNode(P_COMB_MEMORY, synlineno(), /*info*/$5, /*name*/$2, 1, /* DataType */ $4); }
+chirrtl_memory : SMem ALLID ':' chirrtl_memory_datatype Ruw info            { $$ = newNode(P_SEQ_MEMORY , synlineno(), /*info*/$6, /*name*/$2, 1, /* DataType */ $4); $$->sourceLine = $1; $$->appendExtraInfo($5); }
+               | SMem ALLID ':' chirrtl_memory_datatype info                { $$ = newNode(P_SEQ_MEMORY , synlineno(), /*info*/$5, /*name*/$2, 1, /* DataType */ $4); $$->sourceLine = $1; }
+               | CMem ALLID ':' chirrtl_memory_datatype info                { $$ = newNode(P_COMB_MEMORY, synlineno(), /*info*/$5, /*name*/$2, 1, /* DataType */ $4); $$->sourceLine = $1; }
                ;
 
-chirrtl_memory_port: Write Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_WRITE, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->appendExtraInfo(/* MemName */$5); }
-                   | Read  Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_READ , synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->appendExtraInfo(/* MemName */$5); }
-                   | Infer Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_INFER, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->appendExtraInfo(/* MemName */$5); }
-                   | Rdwr Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_READWRITER, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->appendExtraInfo(/* MemName */$5); }
+chirrtl_memory_port: Write Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_WRITE, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->sourceLine = $1; $$->appendExtraInfo(/* MemName */$5); }
+                   | Read  Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_READ , synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->sourceLine = $1; $$->appendExtraInfo(/* MemName */$5); }
+                   | Infer Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_INFER, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->sourceLine = $1; $$->appendExtraInfo(/* MemName */$5); }
+                   | Rdwr Mport ALLID '=' ALLID '[' expr ']' ',' expr info { $$ = newNode(P_READWRITER, synlineno(), /* Info */ $11, /* Name */ $3, 2, /* Addr */ $7, /* clock */ $10); $$->sourceLine = $1; $$->appendExtraInfo(/* MemName */$5); }
                    ;
 
 intrinsic_params:
@@ -265,21 +264,21 @@ statements: { $$ = new PNode(P_STATEMENTS, synlineno()); }
 when_else:  %prec LOWER_THAN_ELSE { $$ = new PNode(P_STATEMENTS, synlineno()); }
     | Else ':' INDENT statements DEDENT { $$ = $4; }
     ;
-statement: Wire ALLID ':' type info    { $$ = newNode(P_WIRE_DEF, $4->lineno, $5, $2, 1, $4); }
-    | Reg      ALLID ':' type ',' expr info  { $$ = newNode(P_REG_DEF, $4->lineno, /* info */$7 , /* name */$2, /* num */2, /* Type */$4, /* Clock */$6); }
-    | RegReset ALLID ':' type ',' expr ',' expr ',' expr info { $$ = newNode(P_REG_RESET_DEF, $4->lineno, /* info */$11, /* name */$2, /* num */4, /* Type */ $4, /* Clock */$6, /* Reset Cond */ $8 , /* Reset Val*/$10); }
+statement: Wire ALLID ':' type info    { $$ = newNode(P_WIRE_DEF, $4->lineno, $5, $2, 1, $4); $$->sourceLine = $1; }
+    | Reg      ALLID ':' type ',' expr info  { $$ = newNode(P_REG_DEF, $4->lineno, /* info */$7 , /* name */$2, /* num */2, /* Type */$4, /* Clock */$6); $$->sourceLine = $1; }
+    | RegReset ALLID ':' type ',' expr ',' expr ',' expr info { $$ = newNode(P_REG_RESET_DEF, $4->lineno, /* info */$11, /* name */$2, /* num */4, /* Type */ $4, /* Clock */$6, /* Reset Cond */ $8 , /* Reset Val*/$10); $$->sourceLine = $1; }
     | chirrtl_memory      { $$ = $1; }
     | chirrtl_memory_port { $$ = $1; }
-    | Inst ALLID Of ALLID info    { $$ = newNode(P_INST, synlineno(), $5, $2, 0); $$->appendExtraInfo($4); }
-    | Node ALLID '=' expr info { $$ = newNode(P_NODE, synlineno(), $5, $2, 1, $4); }
-    | Connect reference ',' expr info { $$ = newNode(P_CONNECT, $2->lineno, $5, NULL, 2, $2, $4); }
-    | Connect reference ',' Read '(' expr ')' info { $$ = newNode(P_CONNECT, $2->lineno, $8, NULL, 2, $2, $6); }
-    | reference "<-" expr info  { $$ = newNode(P_PAR_CONNECT, $1->lineno, $4, NULL, 2, $1, $3); }
-    | Invalidate reference info { $$ = newNode(P_INVALID, synlineno(), nullptr, 0); $$->setWidth(1); $$ = newNode(P_CONNECT, $2->lineno, $3, NULL, 2, $2, $$); }
-    | Define reference '=' Probe '(' expr ')' info { $$ = newNode(P_CONNECT, synlineno(), $8, NULL, 2, $2, $6); }
-    | Define reference '=' expr info { $$ = newNode(P_CONNECT, synlineno(), $5, NULL, 2, $2, $4); }
+    | Inst ALLID Of ALLID info    { $$ = newNode(P_INST, synlineno(), $5, $2, 0); $$->sourceLine = $1; $$->appendExtraInfo($4); }
+    | Node ALLID '=' expr info { $$ = newNode(P_NODE, synlineno(), $5, $2, 1, $4); $$->sourceLine = $1; }
+    | Connect reference ',' expr info { $$ = newNode(P_CONNECT, $2->lineno, $5, NULL, 2, $2, $4); $$->sourceLine = $1; }
+    | Connect reference ',' Read '(' expr ')' info { $$ = newNode(P_CONNECT, $2->lineno, $8, NULL, 2, $2, $6); $$->sourceLine = $1; }
+    | reference "<-" expr info  { $$ = newNode(P_PAR_CONNECT, $1->lineno, $4, NULL, 2, $1, $3); $$->sourceLine = $2; }
+    | Invalidate reference info { $$ = newNode(P_INVALID, synlineno(), nullptr, 0); $$->setWidth(1); $$ = newNode(P_CONNECT, $2->lineno, $3, NULL, 2, $2, $$); $$->sourceLine = $1; }
+    | Define reference '=' Probe '(' expr ')' info { $$ = newNode(P_CONNECT, synlineno(), $8, NULL, 2, $2, $6); $$->sourceLine = $1; }
+    | Define reference '=' expr info { $$ = newNode(P_CONNECT, synlineno(), $5, NULL, 2, $2, $4); $$->sourceLine = $1; }
     | Attach '(' references ')' info { TODO(); }
-    | When expr ':' info INDENT statements DEDENT when_else   { $$ = newNode(P_WHEN, $2->lineno, $4, NULL, 3, $2, $6, $8); } /* expected newline before statement */
+    | When expr ':' info INDENT statements DEDENT when_else   { $$ = newNode(P_WHEN, $2->lineno, $4, NULL, 3, $2, $6, $8); $$->sourceLine = $1; } /* expected newline before statement */
     | Stop '(' expr ',' expr ',' INT ')' info   { $$ = newNode(P_STOP, synlineno(), $9, NULL, 2, $3, $5); $$->sourceLine = $1; $$->appendExtraInfo($7); }
     | Stop '(' expr ',' expr ',' INT ')' ':' ALLID info   { $$ = newNode(P_STOP, synlineno(), $11, $10, 2, $3, $5); $$->sourceLine = $1; $$->appendExtraInfo($7); }
     | Printf '(' expr ',' expr ',' String exprs ')' ':' ALLID info { $$ = newNode(P_PRINTF, synlineno(), $12, $11, 3, $3, $5, $8); $$->sourceLine = $1; $$->appendExtraInfo($7); }
@@ -304,8 +303,8 @@ statement: Wire ALLID ':' type info    { $$ = newNode(P_WIRE_DEF, $4->lineno, $5
     | Skip info { $$ = NULL; }
     ;
 /* module definitions */
-port: Input ALLID ':' type info    { $$ = newNode(P_INPUT, synlineno(), $5, $2, 1, $4); }
-    | Output ALLID ':' type info   { $$ = newNode(P_OUTPUT, synlineno(), $5, $2, 1, $4); }
+port: Input ALLID ':' type info    { $$ = newNode(P_INPUT, synlineno(), $5, $2, 1, $4); $$->sourceLine = $1; }
+    | Output ALLID ':' type info   { $$ = newNode(P_OUTPUT, synlineno(), $5, $2, 1, $4); $$->sourceLine = $1; }
     ;
 ports:  { $$ = new PNode(P_PORTS); }
     | ports port    { $$ = $1; $$->appendChild($2); }
@@ -313,7 +312,7 @@ ports:  { $$ = new PNode(P_PORTS); }
 opt_public:   {}
     | Public  {}
     ;
-module: opt_public Module ALLID ':' info INDENT ports statements DEDENT { $$ = newNode(P_MOD, synlineno(), $5, $3, 2, $7, $8); }
+module: opt_public Module ALLID ':' info INDENT ports statements DEDENT { $$ = newNode(P_MOD, synlineno(), $5, $3, 2, $7, $8); $$->sourceLine = $2; }
     ;
 ext_defname:                       { $$ = ""; }
     | Defname '=' ALLID            { $$ = $3; }
@@ -324,7 +323,7 @@ params:                            { $$ = new PNode(P_PARAMS); }
 param: Parameter ALLID '=' String  { $$ = newNode(P_PARAM_STR, synlineno(), $2, 0); $$->appendExtraInfo($4); }
     | Parameter ALLID '=' INT      { $$ = newNode(P_PARAM_INT, synlineno(), $2, 0); $$->appendExtraInfo($4); }
     ;
-extmodule: Extmodule ALLID ':' info INDENT ports ext_defname params DEDENT  { $$ = newNode(P_EXTMOD, synlineno(), $4, $2, 2, $6, $8); $$->appendExtraInfo($7); }
+extmodule: Extmodule ALLID ':' info INDENT ports ext_defname params DEDENT  { $$ = newNode(P_EXTMOD, synlineno(), $4, $2, 2, $6, $8); $$->sourceLine = $1; $$->appendExtraInfo($7); }
     ;
 intmodule: Intmodule ALLID ':' info INDENT ports Intrinsic '=' ALLID params DEDENT	{ TODO(); }
 		;

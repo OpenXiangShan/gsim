@@ -131,6 +131,29 @@ int main(int argc, char** argv) {
     Assert(failed, "unrecorded native change was silently backfilled");
     Assert(!std::filesystem::exists(directory / "rejected/evolution.tsv"), "rejected journal published completion");
   }
+  {
+    graph aliasGraph;
+    aliasGraph.name = "OrphanedAliasClock";
+    Node representative, alias, constant;
+    named(representative, "representative");
+    named(alias, "alias");
+    named(constant, "constant");
+    constant.status = CONSTANT_NODE;
+    constant.clock = &alias;
+    aliasGraph.allNodes = {&representative, &alias, &constant};
+    const SemanticNodeExchangePass aliasPass{"aliasAnalysis", "AliasAnalysis#0", "R0", "R1", false};
+    const auto path = directory / "orphaned-alias-clock";
+    SemanticNodeExchange orphaned(aliasGraph, path.string(), "trace", "", aliasPass);
+    orphaned.merge(&alias, &representative, "identity_alias");
+    orphaned.retire(&alias, "identity_alias");
+    alias.status = DEAD_NODE;
+    orphaned.commitPass();
+    orphaned.finishPass();
+    const auto mutation = read(path / "native-mutations.jsonl");
+    Assert(mutation.find("native_clock_refers_to_retired_node") != std::string::npos &&
+           mutation.find("\"clock_node_id\":" + std::to_string(alias.id)) != std::string::npos,
+           "retired alias clock of unscheduled constant lost its native evidence");
+  }
   graph empty;
   empty.name = "Empty";
   SemanticNodeExchange emptyTrace(empty, (directory / "empty").string(), "trace");

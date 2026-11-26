@@ -145,6 +145,33 @@ void rejectedChanges(const std::filesystem::path& directory) {
   }
 }
 
+void retiredClock(const std::filesystem::path& directory) {
+  graph circuit;
+  circuit.name = "RetiredClock";
+  Node clock, current(NODE_REG_SRC), next(NODE_REG_DST);
+  for (Node* node : {&clock, &current, &next}) named(*node, "c" + std::to_string(node->id));
+  current.clock = next.clock = &clock;
+  current.bindReg(&next);
+  current.status = next.status = CONSTANT_NODE;
+  install(circuit, {&clock});
+  // ConstantAnalysis removes these constants from scheduling but keeps them
+  // in the public boundary inventory to represent their source identities.
+  circuit.allNodes = {&current, &next, &clock};
+  const auto path = directory / "retired-clock";
+  SemanticNodeExchange trace(circuit, path.string(), "trace", "", dce);
+  circuit.semanticNodeExchange = &trace;
+  circuit.removeDeadNodes();
+  trace.finishPass();
+  const auto after = SemanticNodeSnapshot::capture(circuit);
+  const auto& coverage = after.coverage.at("dependency");
+  Assert(!coverage.complete && coverage.unresolved == 2 && coverage.resolved == 0,
+         "DCE must capture both surviving constant clock references as unresolved");
+  const auto journal = read(path / "evolution.tsv");
+  Assert(journal.find("\treplace\tno_observable_demand\t") != std::string::npos &&
+         journal.find("native_reference_outside_live_inventory") != std::string::npos,
+         "DCE trace lost the retired clock transition");
+}
+
 // Interpret native state/event dependencies independently of DCE's prev graph.
 // This checks the native IR contract; GSIM's cycle backend has already lowered
 // the gate into the next expression and is not a general multi-clock simulator.
@@ -250,6 +277,7 @@ int main(int argc, char** argv) {
   Assert(argc == 2, "expected output directory");
   const std::filesystem::path directory(argv[1]);
   nativeDce(directory);
+  retiredClock(directory);
   clockOracle();
   rejectedChanges(directory);
   staticPreparation(directory);

@@ -171,8 +171,6 @@ void graph::commonExpr() {
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->status == DEAD_NODE) continue;
-      if (trace && member->clock && aliasMap.find(member->clock) != aliasMap.end())
-        trace->orphanedClock(member, member->clock);
       for (ExpTree* tree : member->assignTree) tree->replace(aliasMap, trace, member);
       if (member->resetTree) member->resetTree->replace(aliasMap, trace, member);
     }
