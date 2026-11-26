@@ -25,6 +25,7 @@ struct Config {
   std::string SemanticNodeExchangeStage = "SplitArray";
   std::string SemanticNodeExchangePass = "splitArray";
   std::string SemanticNodeExchangeRhs;
+  std::string StatePortInventoryDirectory;
   std::string TimingOutput;
   std::string StageEvents;
   std::string RunId;

@@ -243,6 +243,18 @@ test-memory-inventory: $(GSIM_BIN)
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_memory_inventory.py \
 		--input "$(MEMORY_DUMP_TEST_OUTPUT)/DumpMemoryInventory_0TopoSort.json"
 
+STATE_PORT_INVENTORY_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/state-port-inventory
+.PHONY: test-state-port-inventory
+test-state-port-inventory: $(GSIM_BIN)
+	@mkdir -p "$(STATE_PORT_INVENTORY_TEST_OUTPUT)"
+	@set -o pipefail; $(GSIM_BIN) --dir "$(STATE_PORT_INVENTORY_TEST_OUTPUT)" \
+		--dump-json --dump-stages=RemoveDeadNodes3 \
+		--stop-after-stage=RemoveDeadNodes3 \
+		--state-port-inventory="$(STATE_PORT_INVENTORY_TEST_OUTPUT)" \
+		test/dce-node-boundaries.fir 2>&1 | tee "$(STATE_PORT_INVENTORY_TEST_OUTPUT)/driver.log"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -S scripts/check_state_port_inventory.py \
+		--directory "$(STATE_PORT_INVENTORY_TEST_OUTPUT)"
+
 AGGREGATE_DUMP_TEST_OUTPUT ?= $(FIR_TEST_OUTPUT_DIR)/aggregate-inventory
 .PHONY: test-source-aggregate-inventory
 test-source-aggregate-inventory: $(GSIM_BIN)

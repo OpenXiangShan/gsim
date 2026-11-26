@@ -341,6 +341,8 @@ static inline bool handleStageBoundary(graph* g, const std::string& name, int& d
   static size_t dceOrdinal = 0;
   const bool firstDce = name == "RemoveDeadNodes" && dceOrdinal++ == 0;
   const std::string stage = firstDce ? "RemoveDeadNodes0" : name;
+  if (name == "RemoveDeadNodes3" && !globalConfig.StatePortInventoryDirectory.empty())
+    writeStatePortInventory(*g, globalConfig.StatePortInventoryDirectory);
   if (!globalConfig.SemanticNodeExchangePath.empty()) {
     const auto& selection = globalConfig.SemanticNodeExchangePass;
     const auto& directory = globalConfig.SemanticNodeExchangePath;
@@ -474,6 +476,7 @@ static void printUsage(const char* ProgName) {
             << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), DetectLoop, TopoSort, InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1, ConstantAnalysis, RemoveDeadNodes2, AliasAnalysis, PatternDetect, CommonExpr, RemoveDeadNodes3; F32 writes P0-P4; F33 writes Q0-Q2; F34 writes R0-R4; F34R0 writes R0; F34Alias writes R0-R1.\n"
             << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, pipeline, pipeline-from-PASS, or a native pass stage.\n"
             << "      --semantic-node-exchange-rhs=FILE Export only RHS signatures, for FILE names plus direct sources (empty argument selects all).\n"
+            << "      --state-port-inventory=DIR   Export live R4 state declarations and native action evidence.\n"
             << "      --timing-output=PATH        Write monotonic pass/boundary wall-time JSONL.\n"
             << "      --stage-events=PATH         Append flushed native F33 or F34 start/end events.\n"
             << "      --run-id=ID                 Required identity when stage events are enabled.\n"
@@ -527,6 +530,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_SEMANTIC_NODE_EXCHANGE_STAGE,
     OPT_SEMANTIC_NODE_EXCHANGE_PASS,
     OPT_SEMANTIC_NODE_EXCHANGE_RHS,
+    OPT_STATE_PORT_INVENTORY,
     OPT_TIMING_OUTPUT,
     OPT_STAGE_EVENTS,
     OPT_RUN_ID,
@@ -567,6 +571,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"semantic-node-exchange-stage", required_argument, nullptr, 0},
       {"semantic-node-exchange-pass", required_argument, nullptr, 0},
       {"semantic-node-exchange-rhs", required_argument, nullptr, 0},
+      {"state-port-inventory", required_argument, nullptr, 0},
       {"timing-output", required_argument, nullptr, 0},
       {"stage-events", required_argument, nullptr, 0},
       {"run-id", required_argument, nullptr, 0},
@@ -738,6 +743,10 @@ static char* parseCommandLine(int argc, char** argv) {
                 }
                 case OPT_SEMANTIC_NODE_EXCHANGE_RHS:
                   globalConfig.SemanticNodeExchangeRhs = *optarg ? optarg : "-";
+                  break;
+                case OPT_STATE_PORT_INVENTORY:
+                  Assert(optarg[0] != '\0', "State/action inventory directory must not be empty");
+                  globalConfig.StatePortInventoryDirectory = optarg;
                   break;
                 case OPT_TIMING_OUTPUT:
                   Assert(optarg[0] != '\0', "Stage timing output path must not be empty");

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <unistd.h>
@@ -396,6 +397,212 @@ void writeInitSourceScopes(graph& graph, const std::string& directory) {
   scopes << "#footer\t{\"complete\":true,\"rowCount\":" << graph.sourceScopes.size() << "}\n";
   scopes.close();
   if (!scopes) throw std::runtime_error("Cannot finish GSIM input scope inventory");
+}
+
+namespace {
+
+std::string inventoryExpression(const ENode* root) {
+  if (!root) return "null";
+  std::ostringstream output;
+  output << "{\"op\":\"" << nativeExpressionOpName(root->opType) << "\"";
+  if (root->nodePtr) output << ",\"node_id\":" << root->nodePtr->id;
+  if (root->memoryNode) output << ",\"memory_id\":" << root->memoryNode->id;
+  if (root->width >= 0) output << ",\"width\":" << root->width;
+  if (!root->values.empty()) {
+    output << ",\"values\":[";
+    for (size_t i = 0; i < root->values.size(); ++i) {
+      if (i) output << ',';
+      output << root->values[i];
+    }
+    output << ']';
+  }
+  if (!root->strVal.empty()) output << ",\"text\":" << jsonString(root->strVal);
+  output << ",\"children\":[";
+  for (size_t i = 0; i < root->child.size(); ++i) {
+    if (i) output << ',';
+    output << inventoryExpression(root->child[i]);
+  }
+  return output.str() + "]}";
+}
+
+void checkedInventoryStream(std::ofstream& output, const std::filesystem::path& path) {
+  output.flush();
+  if (!output) throw std::runtime_error("Cannot finish state/action inventory " + path.string());
+}
+
+} // namespace
+
+void writeStatePortInventory(graph& graph, const std::string& directory) {
+  if (directory.empty()) return;
+  std::filesystem::create_directories(directory);
+  const auto statePath = std::filesystem::path(directory) / "states.tsv";
+  const auto actionPath = std::filesystem::path(directory) / "actions.tsv";
+  std::ofstream states(statePath);
+  std::ofstream actions(actionPath);
+  if (!states || !actions) throw std::runtime_error("Cannot open state/action inventory files in " + directory);
+  states << "#meta\t{\"schema\":\"gsim.f36.states.v1\",\"stage\":\"RemoveDeadNodes3\",\"pass_instance\":\"RemoveDeadNodes#2\",\"producer_version\":"
+         << jsonString(GSIM_VERSION) << "}\n"
+         << "state_id\tname_path_json\tnative_name\tnative_kind\twidth\tsigned\tshape_json\tdepth\tread_latency\twrite_latency\tread_under_write\tclock_node_id\tstate_pair_node_id\tstatus\tsource_origin_role\tsource_kind\tsource_line\tsource_owner_id\n";
+  actions << "#meta\t{\"schema\":\"gsim.f36.actions.v1\",\"stage\":\"RemoveDeadNodes3\",\"pass_instance\":\"RemoveDeadNodes#2\",\"producer_version\":"
+          << jsonString(GSIM_VERSION) << "}\n"
+          << "action_id\towner_state_id\towner_name_path_json\towner_kind\taction_kind\tport_id\tport_kind\tmember_role\tmember_node_id\tmember_width\tmember_signed\tmember_shape_json\tclock_node_id\troot_json\tlvalue_json\tassignment_index\tevidence\n";
+
+  std::map<int, Node*> stateOwners;
+  for (Node* node : graph.regsrc) {
+    if (!node || node->status == DEAD_NODE || node->status == CONSTANT_NODE || node->status == SPLITTED_NODE) continue;
+    stateOwners.emplace(node->id, node);
+  }
+  for (Node* node : graph.memory) {
+    if (!node || node->status == DEAD_NODE || node->status == CONSTANT_NODE || node->status == SPLITTED_NODE) continue;
+    stateOwners.emplace(node->id, node);
+  }
+  for (const auto& [id, node] : stateOwners) {
+    const auto path = jsonArray(node->identityPath(), jsonString);
+    states << id << '\t' << tsv(path) << '\t' << tsv(node->name) << '\t' << nativeKind(node->type) << '\t'
+           << node->width << '\t' << (node->sign ? "true" : "false") << '\t' << tsv(integers(node->dimension)) << '\t'
+           << (node->type == NODE_MEMORY ? std::to_string(node->depth) : "\\N") << '\t'
+           << (node->type == NODE_MEMORY ? std::to_string(node->rlatency) : "\\N") << '\t'
+           << (node->type == NODE_MEMORY ? std::to_string(node->wlatency) : "\\N") << '\t'
+           << (node->type == NODE_MEMORY ? tsv(node->extraInfo) : "\\N") << '\t'
+           << (node->clock ? std::to_string(node->clock->id) : "\\N") << '\t'
+           << (node->regNext ? std::to_string(node->regNext->id) : "\\N") << '\t'
+           << static_cast<int>(node->status) << '\t' << tsv(node->sourceOriginRole) << '\t'
+           << (node->sourceKind == Node::SourceKind::None ? "\\N" :
+               node->sourceKind == Node::SourceKind::MemoryReadAddress ? "memory-read-address" : "when-condition") << '\t'
+           << node->sourceLine << '\t' << node->sourceOwnerId << '\n';
+  }
+
+  size_t actionId = 0;
+  const auto writeAction = [&](Node* owner, const char* actionKind, Node* port, const char* portKind,
+                               const char* memberRole, Node* member, const ENode* root, const ENode* lvalue,
+                               size_t assignmentIndex, const char* evidence) {
+    const auto ownerPath = jsonArray(owner->identityPath(), jsonString);
+    actions << ++actionId << '\t' << owner->id << '\t' << tsv(ownerPath) << '\t' << nativeKind(owner->type) << '\t'
+            << actionKind << '\t' << (port ? std::to_string(port->id) : "\\N") << '\t' << portKind << '\t'
+            << memberRole << '\t' << (member ? std::to_string(member->id) : "\\N") << '\t'
+            << (member ? std::to_string(member->width) : "\\N") << '\t'
+            << (member ? (member->sign ? "true" : "false") : "\\N") << '\t'
+            << (member ? tsv(integers(member->dimension)) : "\\N") << '\t'
+            << (port && port->clock ? std::to_string(port->clock->id) : "\\N") << '\t'
+            << tsv(inventoryExpression(root)) << '\t' << tsv(inventoryExpression(lvalue)) << '\t'
+            << assignmentIndex << '\t' << evidence << '\n';
+  };
+
+  for (const auto& [id, owner] : stateOwners) {
+    if (owner->type == NODE_REG_SRC) {
+      Node* next = owner->regNext;
+      if (!next) {
+        writeAction(owner, "update", nullptr, "register-update", "missing-next", nullptr, nullptr, nullptr, 0,
+                    "missing-native-state-pair");
+      } else {
+        for (size_t index = 0; index < next->assignTree.size(); ++index) {
+          const ExpTree* tree = next->assignTree[index];
+          writeAction(owner, "update", nullptr, "register-update", "next-assignment", next,
+                      tree ? tree->getRoot() : nullptr, tree ? tree->getlval() : nullptr, index,
+                      "regsrc-regnext-assignment-tree");
+        }
+      }
+      if (owner->resetTree) {
+        const ExpTree* tree = owner->resetTree;
+        writeAction(owner, "reset", nullptr, "register-reset", "reset-tree", owner,
+                    tree->getRoot(), tree->getlval(), 0, "native-reset-tree");
+      }
+      continue;
+    }
+    for (size_t index = 0; index < owner->member.size(); ++index) {
+      Node* port = owner->member[index];
+      if (!port || port->status == DEAD_NODE || port->status == SPLITTED_NODE) continue;
+      const char* portKind = nativeKind(port->type);
+      const char* boundaryKind = port->type == NODE_READWRITER ? "shared-port" :
+          port->type == NODE_READER ? "read-port" : "write-port";
+      writeAction(owner, boundaryKind, port, portKind, "port-boundary", port,
+                  port->memTree ? port->memTree->getRoot() : nullptr,
+                  port->memTree ? port->memTree->getlval() : nullptr, index,
+                  "live-memory-owner-member");
+      for (int role = 0; role < (port->type == NODE_READWRITER ? READWRITER_MEMBER_NUM :
+                                 port->type == NODE_READER ? READER_MEMBER_NUM : WRITER_MEMBER_NUM); ++role) {
+        Node* member = static_cast<size_t>(role) < port->member.size()
+            ? port->member[static_cast<size_t>(role)] : nullptr;
+        if (!member) continue;
+        const char* memberRole = port->type == NODE_READWRITER
+            ? (role == READWRITER_ADDR ? "address" : role == READWRITER_EN ? "enable" :
+               role == READWRITER_CLK ? "clock" : role == READWRITER_RDATA ? "read-data" :
+               role == READWRITER_WDATA ? "write-data" : role == READWRITER_WMASK ? "write-mask" : "write-mode")
+            : port->type == NODE_READER
+            ? (role == READER_ADDR ? "address" : role == READER_EN ? "enable" :
+               role == READER_CLK ? "clock" : "read-data")
+            : (role == WRITER_ADDR ? "address" : role == WRITER_EN ? "enable" :
+               role == WRITER_CLK ? "clock" : role == WRITER_DATA ? "write-data" : "write-mask");
+        const char* actionKind = port->type == NODE_READWRITER ? "shared-port-member" :
+            port->type == NODE_READER ? "read-port-member" : "write-port-member";
+        writeAction(owner, actionKind,
+                    port, portKind, memberRole, member, nullptr, nullptr, index, "live-memory-port-member");
+      }
+      for (size_t treeIndex = 0; treeIndex < port->assignTree.size(); ++treeIndex) {
+        const ExpTree* tree = port->assignTree[treeIndex];
+        writeAction(owner, "port-assignment", port, portKind, "assignment-tree", port,
+                    tree ? tree->getRoot() : nullptr, tree ? tree->getlval() : nullptr,
+                    treeIndex, "live-memory-port-assignment-tree");
+        std::vector<const ENode*> pending{tree ? tree->getRoot() : nullptr};
+        std::unordered_set<const ENode*> visited;
+        while (!pending.empty()) {
+          const ENode* current = pending.back();
+          pending.pop_back();
+          if (!current || !visited.insert(current).second) continue;
+          if (current->memoryNode == owner &&
+              (current->opType == OP_READ_MEM || current->opType == OP_WRITE_MEM)) {
+            writeAction(owner, current->opType == OP_READ_MEM ? "read-access" : "write-access",
+                        port, portKind, "memory-expression", current->memoryNode,
+                        current, tree ? tree->getlval() : nullptr, treeIndex,
+                        "live-memory-port-expression-tree");
+          }
+          pending.insert(pending.end(), current->child.begin(), current->child.end());
+        }
+      }
+    }
+  }
+  std::unordered_map<int, Node*> registerSources;
+  for (Node* state : graph.regsrc) {
+    if (state && state->status != DEAD_NODE && state->status != CONSTANT_NODE &&
+        state->status != SPLITTED_NODE)
+      registerSources.emplace(state->id, state);
+  }
+  for (Node* consumer : liveNodes(graph)) {
+    const auto scanTree = [&](const ExpTree* tree, const char* treeKind, size_t treeIndex) {
+      if (!tree) return;
+      std::vector<const ENode*> pending{tree->getRoot()};
+      std::unordered_set<const ENode*> visited;
+      while (!pending.empty()) {
+        const ENode* expression = pending.back();
+        pending.pop_back();
+        if (!expression || !visited.insert(expression).second) continue;
+        if (expression->nodePtr) {
+          Node* source = expression->nodePtr;
+          const auto state = registerSources.find(source->id);
+          const bool selfUpdate = consumer->type == NODE_REG_DST && consumer->regNext == source;
+          const bool selfReset = consumer->type == NODE_REG_SRC && consumer == source;
+          if (state != registerSources.end() && !selfUpdate && !selfReset) {
+            writeAction(source, "read-reference", consumer, treeKind, "register-current",
+                        source, expression, nullptr, treeIndex, "live-expression-reference");
+          }
+        }
+        pending.insert(pending.end(), expression->child.begin(), expression->child.end());
+      }
+    };
+    if (consumer->type == NODE_REG_DST) {
+      for (size_t index = 0; index < consumer->assignTree.size(); ++index)
+        scanTree(consumer->assignTree[index], "register-next", index);
+    } else {
+      for (size_t index = 0; index < consumer->assignTree.size(); ++index)
+        scanTree(consumer->assignTree[index], "assignTree", index);
+      scanTree(consumer->resetTree, "resetTree", 0);
+      scanTree(consumer->memTree, "memTree", 0);
+    }
+  }
+  states << "#footer\t{\"complete\":true,\"rowCount\":" << stateOwners.size() << "}\n";
+  actions << "#footer\t{\"complete\":true,\"rowCount\":" << actionId << "}\n";
+  checkedInventoryStream(states, statePath);
+  checkedInventoryStream(actions, actionPath);
 }
 
 struct SemanticNodeExchange::Impl {

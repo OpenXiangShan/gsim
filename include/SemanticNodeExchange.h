@@ -13,6 +13,7 @@ class Node;
 class ENode;
 
 void writeInitSourceScopes(graph& graph, const std::string& directory);
+void writeStatePortInventory(graph& graph, const std::string& directory);
 
 struct SemanticNodeDefinition {
   int id;
