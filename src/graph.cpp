@@ -34,22 +34,21 @@ void graph::reconnectSuper() {
 }
 
 void graph::removeNodesNoConnect(NodeStatus status) {
-  if (globalConfig.LogLevel > 1) {
-    for (SuperNode* super : sortedSuper) {
-      for (Node* n : super->member) {
-        if (n->status == status) {
-          fprintf(stderr, "[RemoveNodes] remove status=%d name=%s type=%d super=%d\n",
-                  status, n->name.c_str(), n->type, super->id);
-        }
-      }
-    }
-  }
   for (SuperNode* super : sortedSuper) {
     super->member.erase(
-      std::remove_if(super->member.begin(), super->member.end(), [status](const Node* n){ return n->status == status; }),
+      std::remove_if(super->member.begin(), super->member.end(), [&](Node* node) {
+        if (node->status != status) return false;
+        recordWaveExpression(node);
+        if (globalConfig.LogLevel > 1) {
+          fprintf(stderr, "[RemoveNodes] remove status=%d name=%s type=%d super=%d\n",
+                  status, node->name.c_str(), node->type, super->id);
+        }
+        return true;
+      }),
       super->member.end()
     );
   }
+  updateWaveNodes();
   removeEmptySuper();
 }
 
@@ -61,7 +60,6 @@ size_t graph::countNodes() {
 
 void graph::removeNodes(NodeStatus status) {
   removeNodesNoConnect(status);
-  removeEmptySuper();
   reconnectSuper();
 }
 

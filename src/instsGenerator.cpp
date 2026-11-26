@@ -143,7 +143,11 @@ static std::string arrayCopy(std::string lvalue, Node* node, valInfo* rinfo, int
   std::string ret;
   int num = 1;
   if (dimIdx < 0) dimIdx = countArrayIndex(lvalue);
-  for (size_t i = dimIdx; i < node->dimension.size(); i ++) num *= node->dimension[i];
+  for (size_t i = dimIdx; i < node->dimension.size(); i ++) {
+    // An empty subarray has no assignments and no first constant member.
+    if (node->dimension[i] == 0) return ret;
+    num *= node->dimension[i];
+  }
   if (rinfo->status == VAL_CONSTANT) {
     ret = constantAssign(lvalue, dimIdx, node, rinfo);
   } else if (memberValid(rinfo, num)) {

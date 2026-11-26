@@ -16,6 +16,7 @@ struct Config {
   size_t FstMaxArrayWidth;
   bool TraceFstNoNext;
   bool ParseOnly;
+  int NodeOptimizationLevel;
   std::string OutputDir;
   int SuperNodeMaxSize;
   uint32_t cppMaxSizeKB;

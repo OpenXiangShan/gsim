@@ -88,6 +88,7 @@ void graph::aliasAnalysis() {
       if (aliasMap.find(aliasNode) != aliasMap.end()) { // Is such Node already an alias?
         aliasENode = enode->mergeSubTree(aliasMap[aliasNode]);
       }
+      recordWaveReplacement(member, aliasENode);
       member->status = DEAD_NODE;
       aliasMap[member] = aliasENode;
     }

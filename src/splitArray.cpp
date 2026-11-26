@@ -452,7 +452,7 @@ void graph::splitArrayNode(Node* node) {
   node->clear_relation();
   for (Node* member : arrayMember) member->constructSuperConnect();
   for (Node* member : arrayMember) {
-    if (member->super->prev.size() == 0) supersrc.push_back(member->super);
+    if (member->super->depPrev.size() == 0) supersrc.push_back(member->super);
   }
 }
 
@@ -548,14 +548,10 @@ Node* Node::arrayMemberNode(int idx) {
     changeName(memberName, newName);
   }
 
-  Node* member = new Node(type);
-  member->name = memberName;
+  Node* member = dup(type, memberName);
   member->clock = clock;
-  member->reset = reset;
-  member->setType(width, sign);
+  member->dimension.erase(member->dimension.begin(), member->dimension.begin() + i);
   member->constructSuperNode();
-  member->lineno = lineno;
-  for ( ; i < dimension.size(); i ++) member->dimension.push_back(dimension[i]);
 
   return member;
 }
