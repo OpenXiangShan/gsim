@@ -878,6 +878,24 @@ void graph::splitNodes() {
     if (node->resetTree) node->resetTree->updateWithSplittedNode();
   }
 
+  // Record concatenations before the original nodes leave sortedSuper.
+  if (globalConfig.TraceFst) for (const auto& [node, parts] : splittedNodesSet) {
+    ENode* value = nullptr;
+    for (Node* part : parts) { // most significant segment first
+      ENode* leaf = new ENode(part);
+      leaf->setWidth(part->width, part->sign);
+      if (!value) value = leaf;
+      else {
+        ENode* cat = new ENode(OP_CAT);
+        cat->addChild(value);
+        cat->addChild(leaf);
+        cat->setWidth(value->width + leaf->width, false);
+        value = cat;
+      }
+    }
+    recordWaveReplacement(node, value);
+  }
+
 /* update superNodes, replace reg by splitted regs */
   for (size_t i = 0; i < sortedSuper.size(); i ++) {
     for (Node* member : sortedSuper[i]->member) {

@@ -44,6 +44,8 @@ void graph::removeDeadNodes() {
   if (globalConfig.LogLevel > 1) {
     fprintf(stderr, "[RemoveDeadNodes] pass %d start\n", curPass);
   }
+  // Capture declarations before the first sweep discards their runtime nodes.
+  initWaveNodes();
   std::set<Node*> visited;
   std::stack<Node*> s;
   auto add = [&visited, &s](Node* node) {
@@ -54,6 +56,7 @@ void graph::removeDeadNodes() {
   };
   for (Node* outNode : output) add(outNode);
   for (Node* special : specialNodes) add(special);
+  for (Node* state : waveStateRoots) add(state);
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->type == NODE_EXT || member->type == NODE_EXT_IN || member->type == NODE_EXT_OUT) add(member);
@@ -70,8 +73,8 @@ void graph::removeDeadNodes() {
       std::set<Node*> resetNodes;
       if (top->resetTree) top->resetTree->getRelyNodes(resetNodes);
       for (Node* node : resetNodes) add(node);
-    } else if (top->type == NODE_READER) {
-      Node* memory = top->parent;
+    } else if (top->type == NODE_MEMORY || top->type == NODE_READER) {
+      Node* memory = top->type == NODE_MEMORY ? top : top->parent;
       for (Node* port : memory->member) {
         if (port->type == NODE_WRITER) add(port);
         if (port->type == NODE_READWRITER) add(port);
@@ -111,7 +114,7 @@ void graph::removeDeadNodes() {
       std::remove_if(mem->member.begin(), mem->member.end(), [](const Node* n) {return n->status == DEAD_NODE; }),
       mem->member.end()
     );
-    if (mem->member.size() == 0) {
+    if (mem->member.size() == 0 && !waveStateRoots.count(mem)) {
       mem->status = DEAD_NODE;
       memory.erase(memory.begin() + i);
       i --;

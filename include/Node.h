@@ -150,6 +150,7 @@ class Node {
 /* used for reg & memory */
   Node* clock = nullptr;
   bool isClock = false;
+  bool retained = false;
   ResetType reset = UNCERTAIN;
   AsReset asReset = EMPTY;
   bool inAggr = false;
