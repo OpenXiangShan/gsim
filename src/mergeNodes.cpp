@@ -5,6 +5,7 @@
 #include <stack>
 #include <set>
 #include "common.h"
+#include "partitionTrace.h"
 #define MAX_NODES_PER_SUPER 7000
 #define MAX_SUBLINGS 30
 
@@ -153,12 +154,16 @@ void graph::mergeWhenNodes() {
         }
       }
       if (mergeSuper.size() > globalConfig.MergeWhenSize) whenMap[mergeCond] = mergeSuper;
+      else if (partitionTrace)
+        for (auto* candidate : mergeSuper)
+          partitionTrace->decision("mergeWhenNodes", candidate, mergeCond, "threshold");
     }
   }
   for (auto iter : whenMap) {
     std::vector<SuperNode*> allSuper = iter.second;
     SuperNode* mergeSuper = allSuper[0];
     for (size_t i = 1; i < allSuper.size(); i ++) {
+      if (partitionTrace) partitionTrace->decision("mergeWhenNodes", allSuper[i], mergeSuper, "merge");
       for (Node* member : allSuper[i]->member) {
         mergeSuper->add_member(member);
         member->super = mergeSuper;
@@ -274,15 +279,27 @@ void graph::mergeOut1() {
     SuperNode* super = sortedSuper[i];
     /* do not merge superNodes that contains reg src */
     if (super->superType != SUPER_VALID) continue;
+    if (partitionTrace && super->next.size() != 1)
+      partitionTrace->decision("mergeOut1", super, super, "degree");
     if (super->next.size() == 1) {
       SuperNode* nextSuper = *(super->next.begin());
-      if (nextSuper->superType != SUPER_VALID) continue;
-      if (nextSuper->member.size() > MAX_NODES_PER_SUPER) continue;
+      if (nextSuper->superType != SUPER_VALID) {
+        if (partitionTrace) partitionTrace->decision("mergeOut1", super, nextSuper, "special");
+        continue;
+      }
+      if (nextSuper->member.size() > MAX_NODES_PER_SUPER) {
+        if (partitionTrace) partitionTrace->decision("mergeOut1", super, nextSuper, "capacity");
+        continue;
+      }
       bool canMerge = true;
       for (SuperNode* depNext : super->depNext) {
         if (depNext->order < nextSuper->order) canMerge = false;
       }
-      if (!canMerge) continue;
+      if (!canMerge) {
+        if (partitionTrace) partitionTrace->decision("mergeOut1", super, nextSuper, "dependency-order");
+        continue;
+      }
+      if (partitionTrace) partitionTrace->decision("mergeOut1", super, nextSuper, "merge", true);
       for (Node* member : super->member) member->super = nextSuper;
       /* move members in super to next super*/
       for (Node* member : super->member) {
@@ -325,15 +342,27 @@ void graph::mergeIn1() {
   for (size_t i = 0; i < sortedSuper.size(); i ++) {
     SuperNode* super = sortedSuper[i];
     if (super->superType != SUPER_VALID) continue;
+    if (partitionTrace && super->prev.size() != 1)
+      partitionTrace->decision("mergeIn1", super, super, "degree");
     if (super->prev.size() == 1) {
       SuperNode* prevSuper = *(super->prev.begin());
-      if (prevSuper->superType != SUPER_VALID) continue;
-      if (prevSuper->member.size() > MAX_NODES_PER_SUPER) continue;
+      if (prevSuper->superType != SUPER_VALID) {
+        if (partitionTrace) partitionTrace->decision("mergeIn1", super, prevSuper, "special");
+        continue;
+      }
+      if (prevSuper->member.size() > MAX_NODES_PER_SUPER) {
+        if (partitionTrace) partitionTrace->decision("mergeIn1", super, prevSuper, "capacity");
+        continue;
+      }
       bool canMerge = true;
       for (SuperNode* depPrev : super->depPrev) {
         if (depPrev->order > prevSuper->order) canMerge = false;
       }
-      if (!canMerge) continue;
+      if (!canMerge) {
+        if (partitionTrace) partitionTrace->decision("mergeIn1", super, prevSuper, "dependency-order");
+        continue;
+      }
+      if (partitionTrace) partitionTrace->decision("mergeIn1", super, prevSuper, "merge");
       /* move members in super to prev super */
       for (Node* member : super->member) member->super = prevSuper;
       Assert(prevSuper->member.size() != 0, "empty prevSuper %d", prevSuper->id);
@@ -397,10 +426,12 @@ void graph::mergeSublings() {
         if (prevEq(checkSuper, super)) { // merge or replace
           find = true;
           if (checkSuper->member.size() < MAX_SUBLINGS) {
+            if (partitionTrace) partitionTrace->decision("mergeSublings", super, checkSuper, "merge");
             for (Node* member : super->member) member->super = checkSuper;
             checkSuper->member.insert(checkSuper->member.end(), super->member.begin(), super->member.end());
             super->member.clear();
           } else {
+            if (partitionTrace) partitionTrace->decision("mergeSublings", super, checkSuper, "capacity");
             uniquePrev.erase(checkSuper);
             uniquePrev.insert(super);
           }

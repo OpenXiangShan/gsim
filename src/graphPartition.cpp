@@ -1,14 +1,18 @@
 #include "common.h"
+#include "partitionTrace.h"
 #include <climits>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <cstdio>
 #include <queue>
 #include <stack>
 #include <map>
 #include <tuple>
 
-// #define SUPER_BOUND 35
+#ifndef GSIM_VERSION
+#define GSIM_VERSION "UNKNOWN"
+#endif
 
 void graph::resort() {
   std::map<SuperNode*, int>times;
@@ -49,12 +53,20 @@ void graph::resort() {
 // coarsen phase
 void graph::graphCoarsen() {
   mergeResetAll();
+  if (partitionTrace) {
+    partitionTrace->identify(allReset);
+    partitionTrace->snapshot("reset-groups", allReset);
+    partitionTrace->snapshot("mergeResetAll", sortedSuper);
+  }
 
   mergeWhenNodes();
   resort();
+  if (partitionTrace) partitionTrace->snapshot("mergeWhenNodes", sortedSuper);
 
   mergeOut1();
+  if (partitionTrace) partitionTrace->snapshot("mergeOut1", sortedSuper);
   mergeIn1();
+  if (partitionTrace) partitionTrace->snapshot("mergeIn1", sortedSuper);
   mergeSublings();
 }
 
@@ -97,12 +109,17 @@ void graph::graphInitPartition() {
     }
     /* update T[i + 1] to T[nextBound] that jmp at i */
     int Cij = 0;
+    size_t traceSize = 0;
     for (size_t j = i + 1; j <= nextBound; j ++) {
       Cij += sortedSuper[j - 1]->next.size();
       for (SuperNode* prev : sortedSuper[j - 1]->prev) {
         if (prev->order >= (int)i) Cij --;
       }
       int newT = T[i] + Cij;
+      if (partitionTrace) {
+        traceSize += sortedSuper[j - 1]->member.size();
+        partitionTrace->row("window", i, j, traceSize, Cij, newT, T[j] > newT);
+      }
       if(T[j] > newT) {
         T[j] = newT;
         b[j] = i;
@@ -126,9 +143,12 @@ void graph::graphInitPartition() {
   
   int cutBeg = 0;
   for (int cutEnd : cut) {
+    if (cutBeg == cutEnd) continue;
     SuperNode* master = sortedSuper[cutBeg];
+    if (partitionTrace) partitionTrace->row("cut", cutBeg, cutEnd, master->id);
     for (int i = cutBeg + 1; i < cutEnd; i ++) {
       SuperNode* memberSuper = sortedSuper[i];
+      if (partitionTrace) partitionTrace->decision("graphInitPartition", memberSuper, master, "merge");
       for (Node* node : memberSuper->member) {
         node->super = master;
       }
@@ -368,17 +388,34 @@ void graph::graphPartition() {
   size_t totalSuper = sortedSuper.size();
   size_t phaseSuper = sortedSuper.size();
   orderAllNodes();
+  std::unique_ptr<PartitionTrace> trace;
+  if (!globalConfig.PartitionTracePath.empty()) {
+    trace = std::make_unique<PartitionTrace>(globalConfig.PartitionTracePath);
+    trace->row("graph", name, globalConfig.NodeEvolutionInputSha256,
+               globalConfig.SuperNodeMaxSize, globalConfig.MergeWhenSize, 7000, 30);
+    trace->row("revision", GSIM_VERSION);
+    trace->identify(sortedSuper);
+    trace->snapshot("entry", sortedSuper);
+  }
 
 /* coarsen phase */
   graphCoarsen();
   resort();
+  if (trace) trace->snapshot("mergeSublings", sortedSuper);
   printf("[graphCoarsen] remove %ld superNodes (%ld -> %ld)\n", phaseSuper - sortedSuper.size(), phaseSuper, sortedSuper.size());
-  if (dumpStage("DpProfileAfterCoarsen")) exit(EXIT_SUCCESS);
+  if (dumpStage("DpProfileAfterCoarsen")) {
+    if (trace) trace->finish();
+    exit(EXIT_SUCCESS);
+  }
 
 /* initial partition */
   phaseSuper = sortedSuper.size();
   graphInitPartition();
   orderAllNodes();
+  if (trace) {
+    trace->snapshot("graphInitPartition", sortedSuper);
+    trace->finish();
+  }
   printf("[InitPartition] remove %ld superNodes (%ld -> %ld)\n", phaseSuper - sortedSuper.size(), phaseSuper, sortedSuper.size());
   if (dumpStage("DpProfileAfterInitPartition")) exit(EXIT_SUCCESS);
 /* refine & uncoarsen phase */
