@@ -1,6 +1,5 @@
 %{
   #include <iostream>
-  #include <vector>
   #include "common.h"
   #include "syntax.hh"
   #include "Parser.h"
@@ -30,23 +29,6 @@ static char* emptyStr = NULL;
     #define synlineno() scanner->lineno()
     #define yylex(x) scanner->lex(x)
     // #define yylex(x) scanner->lex_debug(x)
-
-    static PNode* buildCatNodes(int lineno, PNode* first, PNode* second, PNode* tailList) {
-      std::vector<PNode*> catArgs;
-      if (first) catArgs.push_back(first);
-      if (second) catArgs.push_back(second);
-      if (tailList) {
-        for (auto child : tailList->child) {
-          if (child) catArgs.push_back(child);
-        }
-      }
-      if (catArgs.empty()) return nullptr;
-      PNode* catNode = catArgs[0];
-      for (size_t idx = 1; idx < catArgs.size(); ++idx) {
-        catNode = newNode(P_2EXPR, lineno, "cat", 2, catNode, catArgs[idx]);
-      }
-      return catNode;
-    }
 }
 
 %union {
@@ -85,7 +67,7 @@ static char* emptyStr = NULL;
 /* internal node */
 %type <intVal> width
 %type <plist> cir_mods fields
-%type <pnode> module extmodule ports statements port type statement when_else param exprs params layer_decl layer_children layer_output layer_block cat_tail layerblock_stmt
+%type <pnode> module extmodule ports statements port type statement when_else param exprs params layer_decl layer_children layer_output layer_block cat_args layerblock_stmt
 %type <pnode> chirrtl_memory chirrtl_memory_datatype chirrtl_memory_port
 %type <pnode> reference expr primop_2expr primop_1expr primop_1expr1int primop_1expr2int
 %type <pnode> field type_aggregate type_ground circuit
@@ -176,9 +158,8 @@ primop_1expr2int: E1I2OP expr ',' INT ',' INT ')' { $$ = newNode(P_1EXPR2INT, sy
 exprs:                  { $$ = new PNode(P_EXPRS, synlineno());}
     | exprs ',' expr    { $$ = $1; $$->appendChild($3); }
     ;
-cat_tail:
-    { $$ = new PNode(P_EXPRS, synlineno()); }
-    | cat_tail ',' expr { $$ = $1; $$->appendChild($3); }
+cat_args: expr ',' expr     { $$ = newNode(P_2EXPR, synlineno(), "cat", 2, $1, $3); }
+    | cat_args ',' expr     { $$ = newNode(P_2EXPR, synlineno(), "cat", 2, $1, $3); }
     ;
 expr: IntType width '(' ')'     { $$ = newNode(P_EXPR_INT_NOINIT, synlineno(), $1, 0); $$->setWidth($2); $$->setSign($1[0] == 'S');}
     | IntType width '(' INT ')' { $$ = newNode(P_EXPR_INT_INIT, synlineno(), $1, 0); $$->setWidth($2); $$->setSign($1[0] == 'S'); $$->appendExtraInfo($4);}
@@ -190,22 +171,7 @@ expr: IntType width '(' ')'     { $$ = newNode(P_EXPR_INT_NOINIT, synlineno(), $
     | primop_1expr  { $$ = $1; }
     | primop_1expr1int  { $$ = $1; }
     | primop_1expr2int  { $$ = $1; }
-    | Cat expr ',' expr cat_tail ')' {
-          PNode* node = buildCatNodes(synlineno(), $2, $4, $5);
-          if (!node) {
-            error("invalid empty Cat expression");
-            node = new PNode(P_EXPRS, synlineno());
-          }
-          $$ = node;
-      }
-    | Cat '(' expr ',' expr cat_tail ')' {
-          PNode* node = buildCatNodes(synlineno(), $3, $5, $6);
-          if (!node) {
-            error("invalid empty Cat expression");
-            node = new PNode(P_EXPRS, synlineno());
-          }
-          $$ = node;
-      }
+    | Cat cat_args ')'  { $$ = $2; }
     ;
 reference: ALLID  { $$ = newNode(P_REF, synlineno(), $1, 0); }
     | reference '.' ALLID  { $$ = $1; $1->appendChild(newNode(P_REF_DOT, synlineno(), $3, 0)); }
