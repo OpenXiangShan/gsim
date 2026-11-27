@@ -66,6 +66,7 @@ Config::Config() {
   FstMaxArrayElems = 1 << 20; // 1M elements cap for waveform handle emission
   FstMaxArrayWidth = 1 << 24;
   TraceFstNoNext = true;      // drop xxx$NEXT signals by default
+  ParseOnly = false;
   OutputDir = ".";
   SuperNodeMaxSize = 35;
   cppMaxSizeKB = -1;
@@ -150,6 +151,7 @@ static void printUsage(const char* ProgName) {
 	    << "      --trace-fst-max-elems=[num]  Max array elements to emit FST handles (0 for unlimited, default: 1048576).\n"
 	    << "      --trace-fst-max-width=[num]  Max total array width in bits to emit FST handles (0 for unlimited, default: 16777216).\n"
             << "      --trace-fst-no-next=[0|1]    Filter next-state signals (xxx$NEXT); default 1 = filter out.\n"
+            << "      --parse-only                 [Debug] Stop immediately after parseFIR and exit.\n"
             ;
 }
 
@@ -183,6 +185,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_TRACE_FST_MAX_ELEMS,
     OPT_TRACE_FST_MAX_WIDTH,
     OPT_TRACE_FST_NO_NEXT,
+    OPT_PARSE_ONLY,
   };
 
   const struct option Table[] = {
@@ -207,6 +210,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"trace-fst-max-elems", required_argument, nullptr, 0},
       {"trace-fst-max-width", required_argument, nullptr, 0},
       {"trace-fst-no-next", required_argument, nullptr, 0},
+      {"parse-only", no_argument, nullptr, 0},
       {nullptr, no_argument, nullptr, 0},
   };
 
@@ -302,6 +306,9 @@ static char* parseCommandLine(int argc, char** argv) {
                   globalConfig.TraceFstNoNext = (v != 0);
                   break;
                 }
+                case OPT_PARSE_ONLY:
+                  globalConfig.ParseOnly = true;
+                  break;
                 default: printUsage(argv[0]); std::cout.flush(); fflush(nullptr); _exit(EXIT_SUCCESS);
               }
               break;
@@ -363,6 +370,11 @@ int main(int argc, char** argv) {
   PNode* globalRoot;
   FUNC_TIMER(globalRoot= parseFIR(strbuf));
   munmap(strbuf, mapSize);
+
+  if (globalConfig.ParseOnly) {
+    TIMER_END(total);
+    return 0;
+  }
 
   FUNC_WRAPPER(g = AST2Graph(globalRoot), "Init");
 
