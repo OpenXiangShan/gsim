@@ -6,6 +6,8 @@
 #ifndef PNODE_H
 #define PNODE_H
 
+#include <initializer_list>
+
 /**
  * @class PList
  * @brief A class representing a list of PNodes.
@@ -162,12 +164,13 @@ class PList {
   std::vector<PNode*> siblings;
 
   void append(PNode* pnode);
-  void append(int num, ...);
   void concat(PList* plist);
 };
 
-PNode* newNode(PNodeType type, int lineno, const char* info, const char* name, int num, ...);
-PNode* newNode(PNodeType type, int lineno, const char* name, int num, ...);
-PNode* newNode(PNodeType type, int lineno, const char* info, const char* name);
+PNode* newPNode(PNodeType type, int lineno = -1);
+PNode* newPNode(PNodeType type, int lineno, const char* name,
+                std::initializer_list<PNode*> children = {});
+PNode* newPNodeWithInfo(PNodeType type, int lineno, const char* info, const char* name,
+                        std::initializer_list<PNode*> children = {});
 
 #endif
