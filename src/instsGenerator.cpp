@@ -1428,10 +1428,17 @@ valInfo* ENode::instsPrintf() {
   ret->status = VAL_VALID;
   std::string printfInst = format("gprintf(%s", strVal.c_str());
   for (size_t i = 0; i < getChildNum(); i ++) {
-    printfInst += ", " + std::to_string(ChildInfo(i, typeWidth));
-    printfInst += ", " + ChildInfo(i, valStr);
+    int argBits = ChildInfo(i, typeWidth);
+    printfInst += ", " + std::to_string(argBits);
+    if (argBits <= 32) {
+      printfInst += ", (uint32_t)(" + ChildInfo(i, valStr) + ")";
+    } else if (argBits <= 64) {
+      printfInst += ", (uint64_t)(" + ChildInfo(i, valStr) + ")";
+    } else {
+      printfInst += ", " + ChildInfo(i, valStr);
+    }
   }
-  printfInst += "); fflush(stdout);";
+  printfInst += ");";
 
   ret->valStr = printfInst;
   ret->opNum = -1;
@@ -1453,21 +1460,47 @@ valInfo* ENode::instsAssert() {
   std::string predStr = ChildInfo(0, valStr);
   std::string enStr = ChildInfo(1, valStr);
   std::string assertInst;
-  if (ChildInfo(0, status) == VAL_CONSTANT) { // pred is constant
-    if (mpz_cmp_ui(ChildInfo(0, consVal), 0) == 0) {
-      assertInst = "gAssert(!" + enStr + ", " + strVal + ");";
-    } else { // pred is always satisfied
-      assertInst = "";
-    }
-  } else if (ChildInfo(1, status) == VAL_CONSTANT) { // en is constant pred is not constant
-    if (mpz_cmp_ui(ChildInfo(1, consVal), 0) == 0) assertInst = "";
-    else {
-      assertInst = "gAssert(" + predStr + ", " + strVal + ");";
-    }
+
+  if ((ChildInfo(1, status) == VAL_CONSTANT && mpz_cmp_ui(ChildInfo(1, consVal), 0) == 0) ||
+      (ChildInfo(0, status) == VAL_CONSTANT && mpz_cmp_ui(ChildInfo(0, consVal), 0) != 0)) {
+    assertInst = "";
+  } else if (ChildInfo(1, status) == VAL_CONSTANT) { // en is constant non-zero
+    assertInst = "gAssert(" + predStr + ", " + strVal;
+  } else if (ChildInfo(0, status) == VAL_CONSTANT) { // pred is constant 0, en is not constant
+    assertInst = "gAssert(!" + enStr + ", " + strVal;
   } else {
-    assertInst = "gAssert(!" + enStr + " || " + predStr + ", " + strVal + ");";
+    // A guarded assertion conceptually checks `if (!(!en || pred))`.
+    // With logical `||` (or even `i1` bitwise `|`), the compiler typically lowers
+    // this into two short-circuit branches. Because `en` (e.g., handshake valid)
+    // can toggle dynamically across cycles, the first short-circuit branch is
+    // often taken and hard to predict, consuming BTB entries and causing
+    // mispredictions even though assertions almost never fail.
+    //
+    // Since both `en` and `pred` are strictly 1-bit unsigned values ({0, 1}),
+    // `(!en || pred)` is equivalent to `(en <= pred)`:
+    //   (0 <= 0) -> true,  (0 <= 1) -> true,
+    //   (1 <= 1) -> true,  (1 <= 0) -> false (the only failure case).
+    // This folds the check into a single `cmp + ja` pair, eliminating the
+    // short-circuit branch and leaving only one strictly never-taken branch
+    // in normal execution.
+    assertInst = "gAssert((" + enStr + ") <= (" + predStr + "), " + strVal;
+    //assertInst = "gAssert(!" + enStr + " || " + predStr + ", " + strVal;
   }
   
+  if (!assertInst.empty()) {
+    for (size_t i = 2; i < getChildNum(); i++) {
+      int argBits = ChildInfo(i, width);
+      assertInst += ", " + std::to_string(argBits);
+      if (argBits <= 32) {
+        assertInst += ", (uint32_t)(" + ChildInfo(i, valStr) + ")";
+      } else if (argBits <= 64) {
+        assertInst += ", (uint64_t)(" + ChildInfo(i, valStr) + ")";
+      } else {
+        assertInst += ", " + ChildInfo(i, valStr);
+      }
+    }
+    assertInst += ");";
+  }
   ret->valStr = assertInst;
   ret->opNum = -1;
   return ret;

@@ -2,19 +2,26 @@
   cppEmitter: emit C++ files for simulation
 */
 
+#include <zlib.h>
 #include "common.h"
 #include "util.h"
 
 #include <cstddef>
 #include <cstdio>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
 
 #define ACTIVE_WIDTH 8
 #define RESET_PER_FUNC 400
+#define FST_NODES_PER_FUNC 1024
 
 #define ENABLE_ACTIVATOR false
+
+// Avoid emitting waveform handles for giant arrays (e.g., full RAM contents);
+// limit is controlled by globalConfig.FstMaxArrayElems (0 = unlimited).
 
 #ifdef DIFFTEST_PER_SIG
 FILE* sigFile = nullptr;
@@ -36,10 +43,44 @@ static std::map<int, SuperNode*> cppId2Super;
 static std::set<int> alwaysActive;
 
 static std::map<Node*, std::pair<int, int>> super2ResetId;  // uint & async reset
+static std::vector<Node*> fstWaveNodes;
+static std::set<Node*> fstWaveNodeSet;
+// Word offsets in the model's contiguous packed cache; word 0 is gsim_cycle.
+static std::vector<size_t> fstOldValueOffsets;
+
+static size_t fstWaveChunkCount() {
+  return (fstWaveNodes.size() + FST_NODES_PER_FUNC - 1) / FST_NODES_PER_FUNC;
+}
+
+#ifndef GSIM_INCLUDE_DIR
+#define GSIM_INCLUDE_DIR "."
+#endif
 
 extern int maxConcatNum;
 bool nameExist(std::string str);
 static int resetFuncNum = 0;
+
+static void copySupportFile(const std::string& src, const std::string& dst) {
+  std::ifstream in(src, std::ios::binary);
+  assert(in.is_open());
+  std::ofstream out(dst, std::ios::binary);
+  assert(out.is_open());
+  out << in.rdbuf();
+  out.flush();
+  assert(out.good());
+}
+
+static void emitWaveformSupportFiles() {
+  const std::string supportDir = globalConfig.OutputDir;
+  copySupportFile(std::string(GSIM_INCLUDE_DIR) + "/gsimFst.h", supportDir + "/gsimFst.h");
+
+  std::ofstream impl(supportDir + "/gsim_fst_impl.cpp", std::ios::binary);
+  assert(impl.is_open());
+  impl << "#define GSIM_FST_IMPL 1\n"
+       << "#include \"gsimFst.h\"\n";
+  impl.flush();
+  assert(impl.good());
+}
 
 static bool isAlwaysActive(int cppId) {
   return alwaysActive.find(cppId) != alwaysActive.end();
@@ -148,6 +189,66 @@ std::string strReplace(std::string s, std::string oldStr, std::string newStr) {
   return s;
 }
 
+static bool isTopField(Node* node) {
+  if (node->type == NODE_SPECIAL || node->type == NODE_REG_RESET || node->status != VALID_NODE) return false;
+  if (node->type == NODE_REG_DST && !node->regSplit) return false;
+  if (node->type == NODE_WRITER) return false;
+  return !node->isLocal();
+}
+
+static std::vector<int> nodeArrayDims(Node* node) {
+  std::vector<int> dims;
+  if (node->type == NODE_MEMORY) dims.push_back(upperPower2(node->depth));
+  for (int dim : node->dimension) dims.push_back(upperPower2(dim));
+  return dims;
+}
+
+static std::vector<std::string> splitBySeparators(const std::string& name) {
+  // Honor user-provided module/aggregate separators (default: "$"); fall back to
+  // the original dollar split if no separator matches.
+  std::vector<std::string> seps;
+  if (!globalConfig.sep_module.empty()) seps.push_back(globalConfig.sep_module);
+  if (!globalConfig.sep_aggr.empty() && globalConfig.sep_aggr != globalConfig.sep_module) {
+    seps.push_back(globalConfig.sep_aggr);
+  }
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos < name.size()) {
+    size_t next = std::string::npos;
+    size_t sepLen = 0;
+    for (const auto& sep : seps) {
+      size_t found = name.find(sep, pos);
+      if (found != std::string::npos && (next == std::string::npos || found < next)) {
+        next = found;
+        sepLen = sep.size();
+      }
+    }
+    if (next == std::string::npos) break;
+    if (next > pos) parts.push_back(name.substr(pos, next - pos));
+    pos = next + sepLen;
+  }
+  if (pos < name.size()) {
+    parts.push_back(name.substr(pos));
+  }
+  if (parts.empty() && name.find('$') != std::string::npos) {
+    // Fallback: legacy dollar separator.
+    std::string cur;
+    for (char c : name) {
+      if (c == '$') {
+        if (!cur.empty()) {
+          parts.push_back(cur);
+          cur.clear();
+        }
+      } else {
+        cur.push_back(c);
+      }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+  }
+  if (parts.empty()) parts.push_back(name);
+  return parts;
+}
+
 FILE* graph::genHeaderStart() {
   FILE* header = std::fopen((globalConfig.OutputDir + "/" + name + ".h").c_str(), "w");
 
@@ -161,6 +262,7 @@ FILE* graph::genHeaderStart() {
   includeLib(header, "ctime", true);
   includeLib(header, "iomanip", true);
   includeLib(header, "cstring", true);
+  if (globalConfig.TraceFst) includeLib(header, "string", true);
   includeLib(header, "map", true);
   includeLib(header, "cstdarg", true);
   newLine(header);
@@ -169,12 +271,19 @@ FILE* graph::genHeaderStart() {
   fprintf(header, "//#define ENABLE_LOG\n");
   fprintf(header, "//#define RANDOMIZE_INIT\n");
 
+  if (globalConfig.TraceFst) {
+    fprintf(header, "#define GSIM_TRACE_FST 1\n");
+    includeLib(header, "gsimFst.h", false);
+    newLine(header);
+  }
+
+  fprintf(header, "#define likely(x) __builtin_expect(!!(x), 1)\n");
+  fprintf(header, "#define unlikely(x) __builtin_expect(!!(x), 0)\n");
+
+  fprintf(header, "\n#define GSIM_HAS_ASSERT_HANDLER 1\n");
   fprintf(header, "\n#define gAssert(cond, ...) do {"
-                     "if (!(cond)) {"
-                       "fprintf(stderr, \"\\33[1;31m\");"
-                       "fprintf(stderr, __VA_ARGS__);"
-                       "fprintf(stderr, \"\\33[0m\\n\");"
-                       "assert(cond);"
+                     "if (unlikely(!(cond))) {"
+                       "gAssert_impl(#cond, __FILE__, __LINE__, __VA_ARGS__);"
                      "}"
                    "} while (0)\n");
   fprintf(header, "#define gdiv(a, b) ((b) == 0 ? 0 : (a) / (b))\n");
@@ -190,9 +299,7 @@ FILE* graph::genHeaderStart() {
   fprintf(header, "#endif\n");
   fprintf(header, "#endif // __clang__ \n\n");
 
-  fprintf(header, "#define likely(x) __builtin_expect(!!(x), 1)\n");
-  fprintf(header, "#define unlikely(x) __builtin_expect(!!(x), 0)\n");
-  fprintf(header, "void gprintf(const char *fmt, ...);\n\n");
+  fprintf(header, "__attribute__((cold, noinline)) void gprintf(const char *fmt, ...);\n");
 
   for (int num = 2; num <= maxConcatNum; num ++) {
     std::string param;
@@ -212,41 +319,70 @@ FILE* graph::genHeaderStart() {
 
 void graph::genInterfaceInput(Node* input) {
   /* set by string */
-  emitFuncDecl(0, "void S%s::set_%s(%s val) {\n", name.c_str(), input->name.c_str(), widthUType(input->width).c_str());
-  // usedBits can narrow a port below its C++ storage width.
-  if (input->width == 0) {
-    emitBodyLock(1, "val = 0;\n");
-  } else if (input->width < (int)widthBits(input->width)) {
-    if (input->sign) {
-      int shift = widthBits(input->width) - input->width;
-      emitBodyLock(1, "val = %s(val << %d) >> %d;\n", Cast(input->width, true).c_str(), shift, shift);
-    } else {
-      emitBodyLock(1, "val &= %s;\n", bitMask(input->width).c_str());
+  emitFuncDecl(0, "void S%s::set_%s(%s val", name.c_str(), input->name.c_str(), widthUType(input->width).c_str());
+  for (const auto &d : input->dimension)
+    emitFuncDecl(0, "[%d]", upperPower2(d));
+  emitFuncDecl(0, ") {\n");
+  if (input->dimension.size()) {
+    emitBodyLock(1, "memcpy(%s, val, sizeof(%s));\n", input->name.c_str(), input->name.c_str());
+    /* update nodes in the same superNode */
+    std::set<int> allNext;
+    if (input->isAsyncReset()) allNext.insert(input->super->cppId);
+    for (Node* next : input->next) {
+      if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
+    std::map<uint64_t, ActiveType> bitMapInfo;
+    activeSet2bitMap(allNext, bitMapInfo, -1);
+    for (auto iter : bitMapInfo) {
+      emitBodyLock(1, "%s // %s\n", updateActiveStr(iter.first, ACTIVE_MASK(iter.second)).c_str(), ACTIVE_COMMENT(iter.second).c_str());
+    }
+  } else {
+    // usedBits can narrow a port below its C++ storage width.
+    if (input->width == 0) {
+      emitBodyLock(1, "val = 0;\n");
+    } else if (input->width < (int)widthBits(input->width)) {
+      if (input->sign) {
+        int shift = widthBits(input->width) - input->width;
+        emitBodyLock(1, "val = %s(val << %d) >> %d;\n", Cast(input->width, true).c_str(), shift, shift);
+      } else {
+        emitBodyLock(1, "val &= %s;\n", bitMask(input->width).c_str());
+      }
+    }
+    emitBodyLock(1, "if (%s != val) { \n", input->name.c_str());
+    emitBodyLock(2, "%s = val;\n", input->name.c_str());
+    /* update nodes in the same superNode */
+    std::set<int> allNext;
+    if (input->isAsyncReset()) allNext.insert(input->super->cppId);
+    for (Node* next : input->next) {
+      if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
+    }
+    std::map<uint64_t, ActiveType> bitMapInfo;
+    activeSet2bitMap(allNext, bitMapInfo, -1);
+    for (auto iter : bitMapInfo) {
+      emitBodyLock(2, "%s // %s\n", updateActiveStr(iter.first, ACTIVE_MASK(iter.second)).c_str(), ACTIVE_COMMENT(iter.second).c_str());
+    }
+    emitBodyLock(1, "}\n");
   }
-  emitBodyLock(1, "if (%s != val) { \n", input->name.c_str());
-  emitBodyLock(2, "%s = val;\n", input->name.c_str());
-  /* update nodes in the same superNode */
-  std::set<int> allNext;
-  if (input->isAsyncReset()) allNext.insert(input->super->cppId);
-  for (Node* next : input->next) {
-    if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
-  }
-  std::map<uint64_t, ActiveType> bitMapInfo;
-  activeSet2bitMap(allNext, bitMapInfo, -1);
-  for (auto iter : bitMapInfo) {
-    emitBodyLock(2, "%s // %s\n", updateActiveStr(iter.first, ACTIVE_MASK(iter.second)).c_str(), ACTIVE_COMMENT(iter.second).c_str());
-  }
-  emitBodyLock(1, "}\n");
   emitBodyLock(0, "}\n");
 }
 
 void graph::genInterfaceOutput(Node* output) {
-  emitFuncDecl(0, "%s S%s::get_%s() {\n"
-               "  return %s;\n"
+  emitFuncDecl(0, "%s ", widthUType(output->width).c_str());
+  switch (output->dimension.size()) {
+    case 1:
+      emitFuncDecl(0, "*");
+    case 0:
+      emitFuncDecl(0, "S%s::get_%s() {\n", name.c_str(), output->name.c_str());
+      break;
+    default:
+      emitFuncDecl(0, "(*S%s::get_%s())", name.c_str(), output->name.c_str());
+      for (int i = 1; i < output->dimension.size(); ++i)
+        emitFuncDecl(0, "[%d]", upperPower2(output->dimension[i]));
+      emitFuncDecl(0, " {\n");
+  }
+  emitFuncDecl(0, "  return %s;\n"
                "}\n",
-               widthUType(output->width).c_str(), name.c_str(),
-               output->name.c_str(), output->status == CONSTANT_NODE ? output->computeInfo->valStr.c_str() : output->name.c_str());
+               output->status == CONSTANT_NODE ? output->computeInfo->valStr.c_str() : output->name.c_str());
 }
 
 void graph::genHeaderEnd(FILE* fp) {
@@ -339,10 +475,7 @@ void graph::genDiffSig(FILE* fp, Node* node) {
 #endif
 
 void graph::genNodeDef(FILE* fp, Node* node) {
-  if (node->type == NODE_SPECIAL || node->type == NODE_REG_RESET || (node->status != VALID_NODE)) return;
-  if (node->type == NODE_REG_DST && !node->regSplit) return;
-  if (node->type == NODE_WRITER) return;
-  if (node->isLocal()) return;
+  if (!isTopField(node)) return;
 #if defined(GSIM_DIFF) || defined(VERILATOR_DIFF)
   genDiffSig(fp, node);
 #endif
@@ -543,9 +676,14 @@ int graph::translateInst(InstInfo inst, int indent, std::string flagName) {
       emitBodyLock(indent, "%s %s = %s;\n", widthUType(inst.node->width).c_str(), oldName(inst.node).c_str(), inst.node->name.c_str());
       break;
     case SUPER_INFO_ASSIGN_END:
-      if (inst.node->isLocal() || !inst.node->needActivate()) break;
-      if (inst.node->isArray() || inst.node->type == NODE_WRITER) activateUncondNext(inst.node, inst.node->nextActiveId, false, flagName, indent);
-      else activateNext(inst.node, inst.node->nextActiveId, oldName(inst.node), false, flagName, indent);
+      {
+        bool skipActivate = inst.node->isLocal() || !inst.node->needActivate();
+        if (!skipActivate) {
+          if (inst.node->isArray() || inst.node->type == NODE_WRITER) activateUncondNext(inst.node, inst.node->nextActiveId, false, flagName, indent);
+          else activateNext(inst.node, inst.node->nextActiveId, oldName(inst.node), false, flagName, indent);
+        }
+        if (skipActivate) break;
+      }
       break;
     default:
       break;
@@ -732,6 +870,109 @@ void graph::genStep(int subStepIdxMax) {
   emitBodyLock(0, "}\n");
 }
 
+void graph::genDump(){
+  assert(globalConfig.TraceFst);
+  std::vector<std::string> fstScopeStack;
+  fstScopeStack.push_back("gsim");
+  fstScopeStack.push_back("gsim_top");
+  for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+    emitFuncDecl(0, "__attribute__((optnone, noinline)) void S%s::createFstHandlesChunk%zu() {\n", name.c_str(), chunk);
+    const size_t begin = chunk * FST_NODES_PER_FUNC;
+    const size_t end = std::min(begin + FST_NODES_PER_FUNC, fstWaveNodes.size());
+    for (size_t nodeIdx = begin; nodeIdx < end; nodeIdx ++) {
+      Node* node = fstWaveNodes[nodeIdx];
+      std::vector<std::string> pathComponents = splitBySeparators(node->name);
+      pathComponents.insert(pathComponents.begin(), "gsim_top");
+      pathComponents.insert(pathComponents.begin(), "gsim");
+      std::string fstName = pathComponents.back();
+      pathComponents.pop_back();
+
+      size_t commonPrefix = 0;
+      while (commonPrefix < fstScopeStack.size() && commonPrefix < pathComponents.size() && fstScopeStack[commonPrefix] == pathComponents[commonPrefix]) {
+        commonPrefix ++;
+      }
+      for (size_t idx = fstScopeStack.size(); idx > commonPrefix; idx --) {
+        emitBodyLock(1, "fstWriterSetUpscope(fstCtx);\n");
+      }
+      fstScopeStack.resize(commonPrefix);
+      for (size_t idx = commonPrefix; idx < pathComponents.size(); idx ++) {
+        emitBodyLock(1, "fstWriterSetScope(fstCtx, FST_ST_VCD_MODULE, \"%s\", nullptr);\n", pathComponents[idx].c_str());
+        fstScopeStack.push_back(pathComponents[idx]);
+      }
+
+      std::string typestr;
+      switch (node->type) {
+        case NODE_REG_SRC:
+        case NODE_REG_DST:
+        case NODE_MEMORY:
+          typestr = "FST_VT_VCD_REG";
+          break;
+        default:
+          typestr = "FST_VT_VCD_WIRE";
+          break;
+      }
+
+      std::vector<int> dims = nodeArrayDims(node);
+      if (dims.empty()) {
+        emitBodyLock(1, "fstHandle_%s = fstWriterCreateVar(fstCtx, %s, FST_VD_IMPLICIT, %d, \"%s\", 0u);\n",
+                     node->name.c_str(), typestr.c_str(), node->width, fstName.c_str());
+      } else {
+        int current_indent = 1;
+        int total_elems = 1;
+        for (int d : dims) total_elems *= d;
+        emitBodyLock(current_indent, "fstHandle_%s.resize(%d);\n", node->name.c_str(), total_elems);
+        emitBodyLock(current_indent, "size_t fstHandleIdx_%s = 0;\n", node->name.c_str());
+        for (size_t i = 0; i < dims.size(); i ++) {
+          emitBodyLock(current_indent ++, "for (int i%zu = 0; i%zu < %d; i%zu ++) {\n", i, i, dims[i], i);
+        }
+        emitBodyLock(current_indent, "std::string fst_name = \"%s\";\n", fstName.c_str());
+        for (size_t i = 0; i < dims.size(); i ++) {
+          emitBodyLock(current_indent, "fst_name += \"[\" + std::to_string(i%zu) + \"]\";\n", i);
+        }
+        emitBodyLock(current_indent, "fstHandle_%s[fstHandleIdx_%s ++] = fstWriterCreateVar(fstCtx, %s, FST_VD_IMPLICIT, %d, fst_name.c_str(), 0u);\n",
+                     node->name.c_str(), node->name.c_str(), typestr.c_str(), node->width);
+        for (size_t i = 0; i < dims.size(); i ++) {
+          emitBodyLock(-- current_indent, "}\n");
+        }
+      }
+    }
+    emitBodyLock(0, "}\n");
+  }
+  emitFuncDecl(0, "void S%s::dump() {\n", name.c_str());
+  emitBodyLock(1, "dumpWaveformFlag = waveformEnabled;\n");
+  emitBodyLock(1, "if (dumpWaveformFlag && !fstDumpInitialized) {\n");
+  emitBodyLock(2, "resetFstHandles();\n");
+  emitBodyLock(2, "if (fstCtx) { fstWriterClose(fstCtx); fstCtx = nullptr; }\n");
+  emitBodyLock(2, "fstCtx = fstWriterCreate(fstPath.c_str(), 1);\n");
+  emitBodyLock(2, "fstWriterSetPackType(fstCtx, FST_WR_PT_LZ4);\n");  // favor faster compression for value blocks
+  emitBodyLock(2, "fstWriterSetTimescaleFromString(fstCtx, \"1ns\");\n");
+  emitBodyLock(2, "fstWriterSetVersion(fstCtx, \"gsim\");\n");
+  emitBodyLock(2, "fstWriterSetFileType(fstCtx, FST_FT_VERILOG);\n");
+  emitBodyLock(2, "fstWriterSetScope(fstCtx, FST_ST_VCD_MODULE, \"gsim\", nullptr);\n");
+  emitBodyLock(2, "fstWriterSetScope(fstCtx, FST_ST_VCD_MODULE, \"gsim_top\", nullptr);\n");
+  for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+    emitBodyLock(2, "createFstHandlesChunk%zu();\n", chunk);
+  }
+  for (size_t idx = fstScopeStack.size(); idx > 0; idx --) {
+    emitBodyLock(2, "fstWriterSetUpscope(fstCtx);\n");
+  }
+  emitBodyLock(2, "fstWriterSetScope(fstCtx, FST_ST_VCD_MODULE, \"gsim\", nullptr);\n");
+  emitBodyLock(2, "fstWriterSetScope(fstCtx, FST_ST_VCD_MODULE, \"gsim_meta\", nullptr);\n");
+  emitBodyLock(2, "fstHandle_gsim_cycle = fstWriterCreateVar(fstCtx, FST_VT_VCD_WIRE, FST_VD_IMPLICIT, 64, \"gsim_cycle\", 0u);\n");
+  emitBodyLock(2, "fstWriterSetUpscope(fstCtx);\n");
+  emitBodyLock(2, "fstWriterSetUpscope(fstCtx);\n");
+
+  emitBodyLock(2, "fstOldValues.resize(%zu);\n", fstOldValueOffsets.back());
+  emitBodyLock(2, "fstDumpInitialized = true;\n");
+  emitBodyLock(1, "}\n");
+  emitBodyLock(1, "if (dumpWaveformFlag && fstCtx) {\n");
+  emitBodyLock(2, "fstWriterEmitTimeChange(fstCtx, cycles);\n");
+  emitBodyLock(2, "emitAllSignalValues();\n");
+  emitBodyLock(1, "}\n");
+
+  emitBodyLock(0, "}\n");
+} 
+
 bool SuperNode::instsEmpty() {
   return insts.size() == 0;
 }
@@ -762,20 +1003,42 @@ bool graph::__emitSrc(int indent, bool canNewFile, bool alreadyEndFunc, const ch
   return newFile;
 }
 
-void graph::emitPrintf() {
-  emitFuncDecl(0, "void gprintf(const char *fmt, ...) {\n");
+void graph::emitAssert() {
+  emitFuncDecl(0, "void S%s::gAssert_impl(const char *condStr, const char *file, long long line, const char *fmt, ...) {\n", name.c_str());
   emitBodyLock(0,
-  "  FILE *fp = stderr;\n"
+    "  fputs(\"\\33[1;31m\", stderr);\n"
   "  va_list args;\n"
   "  va_start(args, fmt);\n"
+  "  vgprintf(fmt, args);\n"
+  "  va_end(args);\n"
+  "  fputs(\"\\33[0m\\n\", stderr);\n"
+  "  fflush(stderr);\n"
+  "  if (gsim_assert) {\n"
+  "    gsim_assert(file, line);\n"
+  "  }else{\n"
+  "    fprintf(stderr, \"%%s:%%lld: Assertion `%%s` failed.\\n\", file, line, condStr);\n" /* func is omitted since it's not related to the circuit */
+  "    abort();\n"
+  "  }\n"
+  "}\n\n"
+  );
+}
+
+void graph::emitPrintf() {
+  emitFuncDecl(0, "__attribute__((cold)) static void vgprintf(const char *fmt, va_list args) {\n");
+  emitBodyLock(0,
+  "  FILE *fp = stderr;\n"
   "  int fmt_idx = 0;\n"
   "  while (true) {\n"
   "    char c = fmt[fmt_idx ++];\n"
   "    switch (c) {\n"
   "      case '%%': break;\n"
-  "      case 0: return;\n"
+  "      case 0: return;\n"  /* Normal end */
   "      default: fputc(c, fp); continue;\n"
   "    }\n"
+  "\n"
+  "    c = fmt[fmt_idx ++];\n"
+  "    if (c == '%%') { fputc('%%', fp); continue; }\n" /* %% as single %*/
+  "    if (c == 0) return;\n" /* End with % */
   "\n"
   "    uint64_t lval = 0;\n"
   "    int bits = va_arg(args, uint32_t);\n"
@@ -783,19 +1046,30 @@ void graph::emitPrintf() {
   "    else if (bits <= 64) { lval = va_arg(args, uint64_t); }\n"
   "    else                 { assert(0); }\n"
   "\n"
-  "    c = fmt[fmt_idx ++];\n"
   "    switch (c) {\n"
   "      case 'd': fprintf(fp, \"%%ld\", lval); break;\n"
   "      case 'c': fputc(lval & 0xff, fp); break;\n"
   "      case 'x': fprintf(fp, \"%%lx\", lval); break;\n"
+  "      case 'b':\n"
+  "        for (int i = bits - 1; i >= 0; i --) fputc((lval >> i) & 1 ? '1' : '0', fp);\n"
+  "        break;\n"
   "      default: assert(0);\n"
   "    }\n"
   "  }\n"
-  "}\n"
+  "}\n\n"
+  );
+  emitFuncDecl(0, "void gprintf(const char *fmt, ...) {\n");
+  emitBodyLock(0,
+    "  va_list args;\n"
+    "  va_start(args, fmt);\n"
+    "  vgprintf(fmt, args);\n"
+    "  va_end(args);\n"
+    "}\n"
   );
 }
 
 void graph::cppEmitter() {
+  definedNode.clear();
   for (SuperNode* super : sortedSuper) {
     if (!super->instsEmpty() || super->superType == SUPER_EXTMOD || super->superType == SUPER_ASYNC_RESET) {
       super->cppId = superId ++;
@@ -811,10 +1085,8 @@ void graph::cppEmitter() {
 #endif
     }
   }
-  activeFlagNum = (superId + ACTIVE_WIDTH - 1) / ACTIVE_WIDTH;
-  // avoid buffer overflow when accessing the last elements as uint64_t
-  activeFlagNum = ROUNDUP(activeFlagNum, 8);
 
+  // Finalize activation before choosing fields for the FST inventory.
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->status == VALID_NODE) {
@@ -824,9 +1096,79 @@ void graph::cppEmitter() {
     }
   }
 
+  fstWaveNodes.clear();
+  fstWaveNodeSet.clear();
+  fstOldValueOffsets.clear();
+  if (globalConfig.TraceFst) {
+    const size_t fstWaveWidthLimit = globalConfig.FstMaxArrayWidth;
+    const size_t fstWaveLimit = globalConfig.FstMaxArrayElems;
+    auto collectWaveNode = [&](Node* n) {
+      if (!isTopField(n)) return;
+      if (globalConfig.TraceFstNoNext) {
+        const std::string& nm = n->name;
+        if (nm.size() >= 5 && nm.rfind("$NEXT") == nm.size() - 5) return;
+      }
+      auto dims = nodeArrayDims(n);
+      size_t limit = fstWaveLimit;
+      if (fstWaveWidthLimit != 0 && n->width != 0) {
+        size_t widthLimit = fstWaveWidthLimit / n->width;
+        if (widthLimit == 0)
+          return;
+        limit = limit == 0 ? widthLimit : std::min(limit, widthLimit);
+      }
+      if (!dims.empty() && limit != 0) {
+        size_t total = 1;
+        for (int dim : dims) {
+          if (dim <= 0) continue;
+          if (total > limit / static_cast<size_t>(dim)) {
+            total = limit + 1;
+            break;
+          }
+          total *= static_cast<size_t>(dim);
+        }
+        if (total > limit) {
+          fprintf(stderr, "[gsim] skip waveform for %s: %zu elements exceed limit %zu\n",
+                  n->name.c_str(), total, limit);
+          return;
+        }
+      }
+      fstWaveNodeSet.insert(n);
+    };
+    for (SuperNode* super : sortedSuper) {
+      if (super->superType == SUPER_VALID || super->superType == SUPER_ASYNC_RESET) {
+        for (Node* n : super->member) collectWaveNode(n);
+      }
+      if (super->superType == SUPER_EXTMOD) {
+        for (size_t i = 1; i < super->member.size(); i ++) collectWaveNode(super->member[i]);
+      }
+    }
+    for (Node* mem : memory) collectWaveNode(mem);
+    fstWaveNodes.assign(fstWaveNodeSet.begin(), fstWaveNodeSet.end());
+    std::sort(fstWaveNodes.begin(), fstWaveNodes.end(), [](Node* a, Node* b) {
+      return a->name < b->name;
+    });
+    fstOldValueOffsets.push_back(1);
+    for (Node* node : fstWaveNodes) {
+      size_t words = (static_cast<size_t>(node->width) + 63) / 64;
+      for (int dim : nodeArrayDims(node)) {
+        Assert(dim >= 0 && (dim == 0 || words <= std::numeric_limits<size_t>::max() / dim),
+               "FST cache size overflow for %s", node->name.c_str());
+        words *= dim;
+      }
+      Assert(words <= std::numeric_limits<size_t>::max() - fstOldValueOffsets.back(),
+             "FST cache size overflow for %s", node->name.c_str());
+      fstOldValueOffsets.push_back(fstOldValueOffsets.back() + words);
+    }
+  }
+
+  activeFlagNum = (superId + ACTIVE_WIDTH - 1) / ACTIVE_WIDTH;
+  // avoid buffer overflow when accessing the last elements as uint64_t
+  activeFlagNum = ROUNDUP(activeFlagNum, 8);
+
   srcFp = NULL;
   srcFileIdx = 0;
 
+  if (globalConfig.TraceFst) emitWaveformSupportFiles();
   FILE* header = genHeaderStart();
 #ifdef DIFFTEST_PER_SIG
   sigFile = fopen((globalConfig.OutputDir + "/" + name + "_sigs.txt").c_str(), "w");
@@ -834,9 +1176,31 @@ void graph::cppEmitter() {
 
   /* class start*/
   fprintf(header, "class S%s {\npublic:\n", name.c_str());
+  if (globalConfig.TraceFst) fprintf(header, "static constexpr bool kTraceFstCompiled = true;\n");
+  fprintf(header, "using assertFunc = void (*)(const char*, long long);\n");
+  fprintf(header, "assertFunc gsim_assert = nullptr;\n");
+  fprintf(header, "void register_assert(assertFunc fn) { gsim_assert = fn; }\n");
+  fprintf(header, "__attribute__((cold, noinline, preserve_most)) void gAssert_impl(const char *condStr, const char *file, long long line, const char *fmt, ...);\n");
   fprintf(header, "uint64_t cycles;\n");
   fprintf(header, "uint64_t LOG_START, LOG_END;\n");
   fprintf(header, "uint%d_t activeFlags[%d];\n", ACTIVE_WIDTH, activeFlagNum); // or super.size() if id == idx
+  if (globalConfig.TraceFst) {
+    fprintf(header, "bool waveformEnabled;\n");
+    fprintf(header, "void *fstCtx;\n");
+    fprintf(header, "fstHandle fstHandle_gsim_cycle;\n");
+    for (Node* node : fstWaveNodes) {
+      if (nodeArrayDims(node).empty()) {
+        fprintf(header, "fstHandle fstHandle_%s;\n", node->name.c_str());
+      } else {
+        fprintf(header, "std::vector<fstHandle> fstHandle_%s;\n", node->name.c_str());
+      }
+    }
+    fprintf(header, "std::string fstPath;\n");
+    fprintf(header, "bool dumpWaveformFlag;\n");
+    fprintf(header, "bool fstDumpInitialized;\n");
+    fprintf(header, "std::vector<uint64_t> fstOldValues;\n");
+    fprintf(header, "bool fstOldValuesValid;\n");
+  }
 #ifdef PERF
   fprintf(header, "size_t activeTimes[%d];\n", superId);
 #if ENABLE_ACTIVATOR
@@ -846,13 +1210,61 @@ void graph::cppEmitter() {
   fprintf(header, "size_t nodeNum[%d];\n", superId);
 #endif
   emitPrintf();
+  emitAssert();
   /* constrcutor */
-  emitFuncDecl(0, "S%s::S%s() {\n"
-               "  cycles = 0;\n"
-               "  LOG_START = 1;\n"
-               "  LOG_END = 0;\n"
-               "  init();\n"
-               "}\n", name.c_str(), name.c_str());
+  if (globalConfig.TraceFst) {
+    emitFuncDecl(0, "S%s::S%s() {\n"
+                 "  cycles = 0;\n"
+                 "  LOG_START = 1;\n"
+                 "  LOG_END = 0;\n"
+                 "  waveformEnabled = false;\n"
+                 "  fstCtx = nullptr;\n"
+                 "  fstHandle_gsim_cycle = 0;\n"
+                 "  fstPath = \"%s.fst\";\n"
+                 "  dumpWaveformFlag = false;\n"
+                 "  fstDumpInitialized = false;\n"
+                 "  resetFstHandles();\n"
+                 "  init();\n"
+                 "}\n", name.c_str(), name.c_str(), name.c_str());
+
+    emitFuncDecl(0, "S%s::~S%s() {\n", name.c_str(), name.c_str());
+    emitBodyLock(1, "if (this->fstCtx) {\n");
+    emitBodyLock(2, "fstWriterFlushContext(this->fstCtx);\n");
+    emitBodyLock(2, "fstWriterClose(this->fstCtx);\n");
+    emitBodyLock(1, "}\n");
+    emitBodyLock(0, "}\n");
+
+    emitFuncDecl(0, "void S%s::resetFstHandles() {\n", name.c_str());
+    emitBodyLock(1, "std::vector<uint64_t>().swap(fstOldValues);\n");
+    emitBodyLock(1, "fstOldValuesValid = false;\n");
+    emitBodyLock(1, "fstHandle_gsim_cycle = 0;\n");
+    for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+      emitBodyLock(1, "resetFstHandlesChunk%zu();\n", chunk);
+    }
+    emitBodyLock(0, "}\n");
+
+    for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+      emitFuncDecl(0, "__attribute__((optnone, noinline)) void S%s::resetFstHandlesChunk%zu() {\n", name.c_str(), chunk);
+      const size_t begin = chunk * FST_NODES_PER_FUNC;
+      const size_t end = std::min(begin + FST_NODES_PER_FUNC, fstWaveNodes.size());
+      for (size_t i = begin; i < end; i ++) {
+        Node* node = fstWaveNodes[i];
+        if (nodeArrayDims(node).empty()) {
+          emitBodyLock(1, "fstHandle_%s = 0;\n", node->name.c_str());
+        } else {
+          emitBodyLock(1, "fstHandle_%s.clear();\n", node->name.c_str());
+        }
+      }
+      emitBodyLock(0, "}\n");
+    }
+  } else {
+    emitFuncDecl(0, "S%s::S%s() {\n"
+                 "  cycles = 0;\n"
+                 "  LOG_START = 1;\n"
+                 "  LOG_END = 0;\n"
+                 "  init();\n"
+                 "}\n", name.c_str(), name.c_str());
+  }
 
   /* initialization */
   emitFuncDecl(0, "void S%s::init() {\n", name.c_str());
@@ -902,8 +1314,34 @@ void graph::cppEmitter() {
                "  memset(&_var_start, 0, &_var_end - &_var_start);\n"
                "#endif\n");
 
+  if (globalConfig.TraceFst) {
+    emitBodyLock(1, "waveformEnabled = false;\n");
+    emitBodyLock(1, "fstDumpInitialized = false;\n");
+    emitBodyLock(1, "dumpWaveformFlag = false;\n");
+    emitBodyLock(1, "resetFstHandles();\n");
+    emitBodyLock(1, "if (fstCtx) { fstWriterClose(fstCtx); fstCtx = nullptr; }\n");
+  }
+
   fprintf(header, "S%s();\n", name.c_str());
+  if (globalConfig.TraceFst) {
+    fprintf(header, "~S%s();\n", name.c_str());
+    fprintf(header, "S%s(const S%s&) = delete;\n", name.c_str(), name.c_str());
+    fprintf(header, "S%s& operator=(const S%s&) = delete;\n", name.c_str(), name.c_str());
+  }
   fprintf(header, "void init();\n");
+  if (globalConfig.TraceFst) {
+    fprintf(header, "void emitAllSignalValues();\n");
+    for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+      fprintf(header, "void emitSignalValuesChunk%zu();\n", chunk);
+      fprintf(header, "void createFstHandlesChunk%zu();\n", chunk);
+      fprintf(header, "void resetFstHandlesChunk%zu();\n", chunk);
+    }
+    fprintf(header, "void setWaveformPath(const std::string& path);\n");
+    fprintf(header, "void enableWaveform();\n");
+    fprintf(header, "void disableWaveform();\n");
+    fprintf(header, "void flushWaveform();\n");
+    fprintf(header, "void resetFstHandles();\n");
+  }
 
   emitBodyLock(0, "}\n");
 
@@ -913,13 +1351,124 @@ void graph::cppEmitter() {
                "  memset(activeFlags, 0xff, sizeof(activeFlags));\n"
                "}\n", name.c_str());
 
+  if (globalConfig.TraceFst) {
+    emitFuncDecl(0, "void S%s::setWaveformPath(const std::string& path) {\n", name.c_str());
+    emitBodyLock(1, "fstPath = path;\n");
+    emitBodyLock(1, "dumpWaveformFlag = false;\n");
+    emitBodyLock(1, "fstDumpInitialized = false;\n");
+    emitBodyLock(1, "resetFstHandles();\n");
+    emitBodyLock(1, "if (fstCtx) { fstWriterClose(fstCtx); fstCtx = nullptr; }\n");
+    emitBodyLock(0, "}\n");
+
+    emitFuncDecl(0, "void S%s::enableWaveform() {\n", name.c_str());
+    emitBodyLock(1, "waveformEnabled = true;\n");
+    emitBodyLock(1, "dumpWaveformFlag = dumpWaveformFlag || waveformEnabled;\n");
+    emitBodyLock(0, "}\n");
+
+    emitFuncDecl(0, "void S%s::disableWaveform() {\n", name.c_str());
+    emitBodyLock(1, "waveformEnabled = false;\n");
+    emitBodyLock(1, "dumpWaveformFlag = false;\n");
+    emitBodyLock(0, "}\n");
+
+    emitFuncDecl(0, "void S%s::flushWaveform() {\n", name.c_str());
+    emitBodyLock(1, "if (fstCtx) fstWriterFlushContext(fstCtx);\n");
+    emitBodyLock(0, "}\n");
+
+    fprintf(header, "template<typename T>\n");
+    fprintf(header, "inline void updateFstSignal(fstHandle handle, T* value_ptr, uint32_t width, size_t oldOffset) {\n"
+                  "  if (!dumpWaveformFlag || !fstCtx || handle == 0 || width == 0) return;\n"
+                  "  uint64_t* oldp = fstOldValues.data() + oldOffset;\n"
+                  "  if (width <= 64) {\n"
+                  "    uint64_t val = 0;\n"
+                  "    std::memcpy(&val, value_ptr, sizeof(T) < sizeof(val) ? sizeof(T) : sizeof(val));\n"
+                  "    if (width < 64) val &= ((uint64_t(1) << width) - 1);\n"
+                  "    if (fstOldValuesValid && *oldp == val) return;\n"
+                  "    *oldp = val;\n"
+                  "    if (width <= 32) {\n"
+                  "      fstWriterEmitValueChange32(fstCtx, handle, width, uint32_t(val));\n"
+                  "    } else {\n"
+                  "      fstWriterEmitValueChange64(fstCtx, handle, width, val);\n"
+                  "    }\n"
+                  "  } else {\n"
+                  "    const size_t lastWord = (size_t(width) - 1) / 64;\n"
+                  "    const size_t fullBytes = lastWord * sizeof(uint64_t);\n"
+                  "    uint64_t tail = 0;\n"
+                  "    const size_t tailBytes = sizeof(T) - fullBytes;\n"
+                  "    std::memcpy(&tail, reinterpret_cast<const char*>(value_ptr) + fullBytes,\n"
+                  "                tailBytes < sizeof(tail) ? tailBytes : sizeof(tail));\n"
+                  "    if (width %% 64) tail &= ((uint64_t(1) << (width %% 64)) - 1);\n"
+                  "    if (fstOldValuesValid && oldp[lastWord] == tail &&\n"
+                  "        std::memcmp(oldp, value_ptr, fullBytes) == 0) return;\n"
+                  "    std::memcpy(oldp, value_ptr, fullBytes);\n"
+                  "    oldp[lastWord] = tail;\n"
+                  "    fstWriterEmitValueChangeVec64(fstCtx, handle, width, oldp);\n"
+                  "  }\n"
+                    "}\n");
+
+    emitFuncDecl(0, "void S%s::emitAllSignalValues() {\n", name.c_str());
+    emitBodyLock(1, "if (!dumpWaveformFlag || !fstCtx) return;\n");
+    emitBodyLock(1, "updateFstSignal(fstHandle_gsim_cycle, &cycles, 64, 0);\n");
+    for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+      emitBodyLock(1, "emitSignalValuesChunk%zu();\n", chunk);
+    }
+    emitBodyLock(1, "fstOldValuesValid = true;\n");
+    emitBodyLock(0, "}\n");
+
+    for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+      emitFuncDecl(0, "__attribute__((optnone, noinline)) void S%s::emitSignalValuesChunk%zu() {\n", name.c_str(), chunk);
+      const size_t begin = chunk * FST_NODES_PER_FUNC;
+      const size_t end = std::min(begin + FST_NODES_PER_FUNC, fstWaveNodes.size());
+      for (size_t nodeIdx = begin; nodeIdx < end; nodeIdx ++) {
+        Node* node = fstWaveNodes[nodeIdx];
+        std::vector<int> dims = nodeArrayDims(node);
+        if (dims.empty()) {
+          emitBodyLock(1, "updateFstSignal(fstHandle_%s, &%s, %d, %zu);\n", node->name.c_str(), node->name.c_str(), node->width,
+                       fstOldValueOffsets[nodeIdx]);
+        } else {
+          int indent = 1;
+          for (size_t i = 0; i < dims.size(); i ++) {
+            emitBodyLock(indent ++, "for (int i%zu = 0; i%zu < %d; i%zu ++) {\n", i, i, dims[i], i);
+          }
+          std::string accessStr = node->name;
+          emitBodyLock(indent, "size_t handle_idx = 0;\n");
+          for (size_t i = 0; i < dims.size(); i ++) {
+            accessStr += format("[i%zu]", i);
+            emitBodyLock(indent, "handle_idx = handle_idx * %d + i%zu;\n", dims[i], i);
+          }
+          emitBodyLock(indent, "updateFstSignal(fstHandle_%s[handle_idx], &%s, %d, %zu + handle_idx * %zu);\n",
+                       node->name.c_str(), accessStr.c_str(), node->width, fstOldValueOffsets[nodeIdx],
+                       (static_cast<size_t>(node->width) + 63) / 64);
+          for (size_t i = 0; i < dims.size(); i ++) {
+            emitBodyLock(-- indent, "}\n");
+          }
+        }
+      }
+      emitBodyLock(0, "}\n");
+    }
+  }
+
    /* input/output interface */
   for (Node* node : input) {
-    fprintf(header, "void set_%s(%s val);\n", node->name.c_str(), widthUType(node->width).c_str());
+    fprintf(header, "void set_%s(%s val", node->name.c_str(), widthUType(node->width).c_str());
+    for (const auto &d : node->dimension)
+      fprintf(header, "[%d]", upperPower2(d));
+    fprintf(header, ");\n");
     genInterfaceInput(node);
   }
   for (Node* node : output) {
-    fprintf(header, "%s get_%s();\n", widthUType(node->width).c_str(), node->name.c_str());
+    fprintf(header, "%s ", widthUType(node->width).c_str());
+    switch (node->dimension.size()) {
+      case 1:
+        fprintf(header, "*");
+      case 0:
+        fprintf(header, "get_%s();\n", node->name.c_str());
+        break;
+      default:
+        fprintf(header, "(*get_%s())", node->name.c_str());
+        for (int i = 1; i < node->dimension.size(); ++i)
+          fprintf(header, "[%d]", upperPower2(node->dimension[i]));
+        fprintf(header, ";\n");
+    } 
     genInterfaceOutput(node);
   }
 
@@ -939,6 +1488,11 @@ void graph::cppEmitter() {
   /* step wrapper */
   fprintf(header, "void step();\n");
   genStep(subStepIdxMax);
+
+  if (globalConfig.TraceFst){
+    fprintf(header, "void dump();\n");
+    genDump();
+  }
 
   /* end of file */
   fprintf(header, "};\n"

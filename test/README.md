@@ -6,6 +6,8 @@
 - async-reset.fir: Checks held asynchronous reset priority over enabled writes,
   reassertion with writes disabled, and state after release for zero and nonzero
   reset values.
+- An optional same-name `*.flags` file supplies additional GSIM generator flags
+  for that case; changing it invalidates the test result.
 - array-narrowing.fir: Checks element-width truncation on two-dimensional
   register row connects, plus unsigned and signed whole-array narrowing and
   extension across native C++ storage widths.
@@ -30,3 +32,21 @@
   and padding applied to negative signed constants.
 - signed-runtime-slice.fir: Checks that a full-width signed bit selection becomes
   unsigned without host sign-extension bits when concatenated with other bits.
+
+- fst-activation-fields.fir: Checks that shared intermediate signals spanning
+  supernodes appear in the FST after activation determines their model storage.
+  Its companion flags enable FST and limit supernodes to one node. The runtime
+  checks the generated model, then reads the actual FST and verifies one 64-bit
+  declaration per signal (`shared`, `cross`) and their values over four samples.
+  Before the fix, the model computes correctly but both FST signals are missing.
+  Run it with `make run-fir-test FIR_TEST=fst-activation-fields`.
+
+- array-alias-index.fir: Checks that array alias replacement traverses copied
+  dynamic subscript expressions, including chained index aliases. The runtime
+  compares same-cycle allocation and event updates against an independent model.
+
+- chisel7-assert-args.fir: Checks Chisel 7 `circt_chisel_ifelsefatal` asserts
+  with format arguments (`%d`, `%x`, `%b`, `%c`, `%%`, 64-bit and constant
+  operands, both top-level and inside `when`/`layerblock`), missing `format`
+  fallback, legacy 3-operand FIRRTL `assert` compatibility, and elimination of
+  `pred=0` asserts whose enable folds to `0` during instruction generation.
