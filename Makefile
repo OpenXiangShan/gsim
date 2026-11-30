@@ -6,7 +6,7 @@ dutName ?= ysyx3
 MODE ?= 0
 mainargs ?= ready-to-run/bin/linux.bin
 # uncomment this line to let this file be part of dependency of each .o file
-THIS_MAKEFILE = Makefile
+THIS_MAKEFILE = Makefile mk/toolchain.mk mk/malloc.mk
 
 WAVEFORM ?= 0
 WAVEFORM_PATH ?= $(WORK_DIR)/waveform.fst
@@ -175,6 +175,8 @@ ifeq ($(STATIC),1)
 LDFLAGS += -static -static-libstdc++ -static-libgcc
 endif
 
+include mk/malloc.mk
+
 $(PARSER_BUILD_DIR)/%.cc:  $(PARSER_DIR)/%.y
 	@mkdir -p $(@D)
 	bison -v -d $< -o $@
@@ -190,25 +192,6 @@ $(foreach x, $(PARSER_GEN_SRCS), $(eval \
 
 $(foreach x, $(GSIM_SRCS), $(eval \
 	$(call CXX_TEMPLATE, $(GSIM_BUILD_DIR)/$(basename $(x)).o, $(x), $(CXXFLAGS), GSIM_OBJS, $(PARSER_GEN_HEADER))))
-
-# gsim allocates very heavily and frees almost nothing, which is the case the
-# general purpose allocator handles worst. Linking a thread caching allocator
-# is the single largest speedup available and does not change the output.
-# Override with MALLOC=system to opt out, or MALLOC=<name> to force one.
-# The probe links the same way the real binary will, LDFLAGS included, so a
-# static build only picks an allocator that has a static archive.
-MALLOC ?= auto
-ifeq ($(MALLOC),auto)
-  GSIM_MALLOC := $(shell for l in jemalloc mimalloc tcmalloc_minimal; do \
-    if echo 'int main(){return 0;}' | $(CXX) $(LDFLAGS) -x c++ - -l$$l -o /dev/null 2>/dev/null; then echo -l$$l; break; fi; done)
-else ifneq ($(MALLOC),system)
-  GSIM_MALLOC := -l$(MALLOC)
-endif
-ifneq ($(GSIM_MALLOC),)
-  $(info [gsim] linking allocator: $(GSIM_MALLOC))
-else
-  $(info [gsim] no thread caching allocator found, using the system allocator)
-endif
 
 $(eval $(call LD_TEMPLATE, $(GSIM_BIN), $(GSIM_OBJS), $(CXXFLAGS) -lgmp $(GSIM_MALLOC)))
 
