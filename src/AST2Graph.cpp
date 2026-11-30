@@ -48,9 +48,9 @@ static std::map<std::string, std::pair<std::vector<Node*>, std::vector<AggrParen
 static inline void typeCheck(PNode* node, const int expect[], int size, int minChildNum, int maxChildNum) {
   const int* expectEnd = expect + size;
   Assert((size == 0) || (std::find(expect, expectEnd, node->type) != expectEnd),
-    "The type of node %s should in {%d...}, got %d\n", node->name.c_str(), expect[0], node->type);
+    "The type of node %s should in {%d...}, got %d\n", node->name, expect[0], node->type);
   Assert(node->getChildNum() >= minChildNum && node->getChildNum() <= maxChildNum,
-    "the childNum %d of node %s is out of bound [%d, %d]", node->getChildNum(), node->name.c_str(), minChildNum, maxChildNum);
+    "the childNum %d of node %s is out of bound [%d, %d]", node->getChildNum(), node->name, minChildNum, maxChildNum);
 }
 
 static inline Node* allocNode(NodeType type = NODE_OTHERS, std::string name = "", int lineno = -1) {
@@ -225,7 +225,7 @@ TypeInfo* visitType(graph* g, PNode* ptype, NodeType parentType) {
     case P_AG_ARRAY:
       TYPE_CHECK(ptype, 1, 1, P_AG_ARRAY);
       info = visitType(g, ptype->getChild(0), parentType);
-      info->addDim(p_stoi(ptype->getExtra(0).c_str()));
+      info->addDim(p_stoi(ptype->getExtra(0)));
       break;
     default:
       Panic();
@@ -345,7 +345,8 @@ ASTExpTree* visitReference(graph* g, PNode* expr) {
 
   for (int i = 0; i < expr->getChildNum(); i ++) {
     if (expr->getChild(i)->type == P_REF_DOT) {
-      name += (moduleInstances.find(name) != moduleInstances.end() ? SEP_MODULE : SEP_AGGR) + expr->getChild(i)->name;
+      name += (moduleInstances.find(name) != moduleInstances.end() ? SEP_MODULE : SEP_AGGR);
+      name += expr->getChild(i)->name;
     }
   }
   ASTExpTree* ret = nullptr;
@@ -369,7 +370,7 @@ ASTExpTree* visitReference(graph* g, PNode* expr) {
     PNode* child = expr->getChild(i);
     switch(child->type) {
       case P_REF_IDX_EXPR: ret->addChildSameTree(allocIndex(g, child->getChild(0))); break;
-      case P_REF_IDX_INT: ret->addChild(allocIntIndex(child->name.c_str())); break;
+      case P_REF_IDX_INT: ret->addChild(allocIntIndex(child->name)); break;
       case P_REF_DOT: break;
       default: Panic();
     }
@@ -442,7 +443,7 @@ ASTExpTree* visit1Expr1Int(graph* g, PNode* expr) {
   ASTExpTree* ret = new ASTExpTree(false);
   ret->setOp(str2op_expr1int1(expr->name));
   ret->addChildTree(1, child);
-  ret->addVal(p_stoi(expr->getExtra(0).c_str()));
+  ret->addVal(p_stoi(expr->getExtra(0)));
 
   delete child;
 
@@ -459,8 +460,8 @@ ASTExpTree* visit1Expr2Int(graph* g, PNode* expr) {
   ASTExpTree* ret = new ASTExpTree(false);
   ret->setOp(OP_BITS);
   ret->addChildTree(1, child);
-  ret->addVal(p_stoi(expr->getExtra(0).c_str()));
-  ret->addVal(p_stoi(expr->getExtra(1).c_str()));
+  ret->addVal(p_stoi(expr->getExtra(0)));
+  ret->addVal(p_stoi(expr->getExtra(1)));
 
   delete child;
   return ret;
@@ -524,10 +525,12 @@ extmodule: Extmodule ALLID ':' info INDENT ports ext_defname params DEDENT  { $$
 void visitExtModule(graph* g, PNode* module) {
   TYPE_CHECK(module, 2, 2, P_EXTMOD);
 
-  if (module->getExtra(0) == CLOCK_GATE_NAME) { // ClockGate
+  if (strcmp(module->getExtra(0), CLOCK_GATE_NAME) == 0) { // ClockGate
     PNode* ports = module->getChild(0);
     Assert(ports->getChildNum() == 4, "invalid childNum %d for clock gate", ports->getChildNum());
-    Assert(ports->getChild(0)->name == "TE" && ports->getChild(1)->name == "E" && ports->getChild(2)->name == "CK" && ports->getChild(3)->name == "Q", "invalid clockgate ports");
+    Assert(strcmp(ports->getChild(0)->name, "TE") == 0 && strcmp(ports->getChild(1)->name, "E") == 0 &&
+           strcmp(ports->getChild(2)->name, "CK") == 0 && strcmp(ports->getChild(3)->name, "Q") == 0,
+           "invalid clockgate ports");
     auto addGatePort = [&](std::string name, bool isClock) {
       Node* node = allocNode(NODE_OTHERS, prefixName(SEP_MODULE, name), module->lineno);
       node->width = 1; node->sign = false; node->isClock = isClock;
@@ -663,7 +666,7 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
   
   ASTExpTree* resetCond = visitExpr(g, reg->getChild(2));
   ASTExpTree* resetVal = visitExpr(g, reg->getChild(3));
-  Assert(!resetCond->isAggr(), "reg %s: reset cond can never be aggregate\n", reg->name.c_str());
+  Assert(!resetCond->isAggr(), "reg %s: reset cond can never be aggregate\n", reg->name);
   // all aggregate nodes share the same resetCond ExpRoot
   for (size_t i = 0; i < info->aggrMember.size(); i ++) {
     Node* src = info->aggrMember[i].first;
@@ -821,7 +824,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
 void visitInst(graph* g, PNode* inst) {
   TYPE_CHECK(inst, 0, 0, P_INST);
   Assert(inst->getExtraNum() >= 1 && moduleMap.find(inst->getExtra(0)) != moduleMap.end(),
-               "Module %s is not defined!\n", inst->getExtra(0).c_str());
+               "Module %s is not defined!\n", inst->getExtra(0));
   PNode* module = moduleMap[inst->getExtra(0)];
   prefix_append(SEP_MODULE, inst->name);
   moduleInstances.insert(topPrefix());
@@ -1213,7 +1216,7 @@ void visitWhenPrintf(graph* g, PNode* print) {
 
 void visitWhenAssert(graph* g, PNode* ass) {
   TYPE_CHECK(ass, 3, 4, P_ASSERT);
-  std::string assertName = ass->name.empty() ? format("ASSERT_%d", ass->lineno) : ass->name;
+  std::string assertName = ass->name[0] == '\0' ? format("ASSERT_%d", ass->lineno) : ass->name;
   Node* n = allocNode(NODE_SPECIAL, prefixName(SEP_MODULE, assertName), ass->lineno);
 
   ASTExpTree* pred = visitExpr(g, ass->getChild(1));
@@ -1255,7 +1258,7 @@ void visitWhenAssert(graph* g, PNode* ass) {
 
 void visitWhenStop(graph* g, PNode* stop) {
   TYPE_CHECK(stop, 2, 2, P_STOP);
-  std::string stopName = stop->name.empty() ? format("STOP_%d", stop->lineno) : stop->name;
+  std::string stopName = stop->name[0] == '\0' ? format("STOP_%d", stop->lineno) : stop->name;
   Node* n = allocNode(NODE_SPECIAL, prefixName(SEP_MODULE, stopName), stop->lineno);
 
   ASTExpTree* exp = visitExpr(g, stop->getChild(1));
@@ -1376,7 +1379,7 @@ void visitStop(graph* g, PNode* stop) {
   enode->addChild(exp->getExpRoot());
   enode->strVal = stop->getExtra(0);
 
-  std::string stopName = stop->name.empty() ? format("STOP_%d", stop->lineno) : stop->name;
+  std::string stopName = stop->name[0] == '\0' ? format("STOP_%d", stop->lineno) : stop->name;
   Node* n = allocNode(NODE_SPECIAL, prefixName(SEP_MODULE, stopName), stop->lineno);
   n->valTree = new ExpTree(enode, new ENode(n));
   addSignal(n->name, n);
@@ -1389,7 +1392,7 @@ void visitStop(graph* g, PNode* stop) {
 */
 void visitAssert(graph* g, PNode* ass) {
   TYPE_CHECK(ass, 3, 4, P_ASSERT);
-  std::string assertName = ass->name.empty() ? format("ASSERT_%d", ass->lineno) : ass->name;
+  std::string assertName = ass->name[0] == '\0' ? format("ASSERT_%d", ass->lineno) : ass->name;
   Node* n = allocNode(NODE_SPECIAL, prefixName(SEP_MODULE, assertName), ass->lineno);
 
   ASTExpTree* pred = visitExpr(g, ass->getChild(1));
@@ -1574,7 +1577,7 @@ graph* AST2Graph(PNode* root) {
 
   for (int i = 0; i < root->getChildNum(); i++) {
     PNode* module = root->getChild(i);
-    if (module->name == root->name) { topModule = module; }
+    if (strcmp(module->name, root->name) == 0) { topModule = module; }
     moduleMap[module->name] = module;
   }
   Assert(topModule, "Top module can not be NULL\n");

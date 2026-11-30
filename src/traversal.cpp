@@ -39,7 +39,7 @@ void preorder_traversal(PNode* root) {
       std::cout << "NULL\n";
       continue;
     }
-    printf("%s [%s] (lineno %d, width %d): %s\n", node->name.c_str(), pname[node->type], node->lineno, node->width, node->name.c_str());
+    printf("%s [%s] (lineno %d, width %d): %s\n", node->name, pname[node->type], node->lineno, node->width, node->name);
     for (int i = node->getChildNum() - 1; i >= 0; i--) {
       s.push(std::make_pair(node->getChild(i), depth + 1));
     }

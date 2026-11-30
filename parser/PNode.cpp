@@ -8,7 +8,11 @@
 void PNode::appendChild(PNode* p) {
   if (p) child.push_back(p);
 }
-void PNode::appendExtraInfo(const char* info) { extraInfo.push_back(std::string(info)); }
+void PNode::appendExtraInfo(const char* info) {
+  Assert(extraCount < MAX_EXTRA_INFO,
+         "extraInfo count exceeds MAX_EXTRA_INFO (%u)", MAX_EXTRA_INFO);
+  extraInfo[extraCount++] = info ? info : "";
+}
 void PNode::appendChildList(PList* plist) {
   if (plist) child.insert(child.end(), plist->siblings.begin(), plist->siblings.end());
 }
@@ -18,6 +22,11 @@ int PNode::getChildNum() { return child.size(); }
 
 PNode* PNode::getChild(int idx) {
   Assert(idx < (int)child.size(), "idx %d is outof bound(%ld)", idx, child.size()); return child[idx];
+}
+
+const char* PNode::getExtra(int idx) const {
+  Assert(idx >= 0 && idx < extraCount, "extra idx %d is out of bound (%u)", idx, extraCount);
+  return extraInfo[idx];
 }
 
 const char* ParseArena::dupStr(const char* s, size_t len) {
