@@ -17,11 +17,13 @@ namespace Parser {
 
 class Lexical : public yyFlexLexer {
 public:
+  ParseArena* arena = nullptr;
   PNode* root = NULL;
   PList* list = NULL;
-  Lexical(std::istream& arg_yyin, std::ostream& arg_yyout) : Lexical(&arg_yyin, &arg_yyout) {}
-  Lexical(std::istream* arg_yyin = nullptr, std::ostream* arg_yyout = nullptr) :
-    yyFlexLexer(arg_yyin, arg_yyout) {
+  Lexical(std::istream& arg_yyin, std::ostream& arg_yyout, ParseArena* arg_arena) :
+    Lexical(&arg_yyin, &arg_yyout, arg_arena) {}
+  Lexical(std::istream* arg_yyin = nullptr, std::ostream* arg_yyout = nullptr, ParseArena* arg_arena = nullptr) :
+    yyFlexLexer(arg_yyin, arg_yyout), arena(arg_arena) {
     indentLevels.push(0);
   }
   int lex(Syntax::semantic_type* yylval);

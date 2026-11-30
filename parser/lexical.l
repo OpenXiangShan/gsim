@@ -3,6 +3,7 @@
   #include "common.h"
   #include "syntax.hh"
   #include "Parser.h"
+  #pragma GCC poison strdup strndup
   static const int TAB_WIDTH = 2;
   #define YY_USER_INIT { \
     BEGIN(indent); \
@@ -70,14 +71,14 @@ info        [0-9A-Za-z.{}:,/ _-]+
                   }
                 }
 
-<intid>{int}    { yylval->strVal = strdup(yytext); return token::ID; }
+<intid>{int}    { yylval->strVal = arena->dupStr(yytext, yyleng); return token::ID; }
 <intid>"`"      {  BEGIN(normal); }
 
 <info>"["       { }
-<info>{info}*   { yylval->strVal = strdup(yytext); return token::Info; }
+<info>{info}*   { yylval->strVal = arena->dupStr(yytext, yyleng); return token::Info; }
 <info>"]"       { BEGIN(normal); }
 
-<dotId>{int_dec}|{id} { yylval->name = strdup(yytext); BEGIN(normal); return token::ID; }
+<dotId>{int_dec}|{id} { yylval->name = arena->dupStr(yytext, yyleng); BEGIN(normal); return token::ID; }
 <dotId>"`"      { BEGIN(intid); }
 
 <anno>"]]"      { BEGIN(normal); }
@@ -98,9 +99,9 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>Analog                  { yylval->typeGround = "Analog";     return token::anaType; }
 <normal>Fixed                   { yylval->typeGround = "Fixed";      return token::FixedType; }
 <normal>flip                    { return token::Flip;}
-<normal>(add|sub|mul|div|rem|lt|leq|gt|geq|eq|neq|dshl|dshr|and|or|xor)[(] { parenthesis_num++; yylval->typeOP = strndup(yytext, strlen(yytext)-1); return token::E2OP; }
-<normal>(asUInt|asSInt|asClock|asAsyncReset|cvt|neg|not|andr|orr|xorr)[(] { parenthesis_num ++; yylval->typeOP = strndup(yytext, strlen(yytext)-1); return token::E1OP; }
-<normal>(pad|shl|shr|head|tail)[(]   { parenthesis_num ++; yylval->typeOP = strndup(yytext, strlen(yytext)-1); return token::E1I1OP; }
+<normal>(add|sub|mul|div|rem|lt|leq|gt|geq|eq|neq|dshl|dshr|and|or|xor)[(] { parenthesis_num++; yylval->typeOP = arena->dupStr(yytext, yyleng - 1); return token::E2OP; }
+<normal>(asUInt|asSInt|asClock|asAsyncReset|cvt|neg|not|andr|orr|xorr)[(] { parenthesis_num ++; yylval->typeOP = arena->dupStr(yytext, yyleng - 1); return token::E1OP; }
+<normal>(pad|shl|shr|head|tail)[(]   { parenthesis_num ++; yylval->typeOP = arena->dupStr(yytext, yyleng - 1); return token::E1I1OP; }
 <normal>bits[(]                 { parenthesis_num ++; yylval->typeOP = "bits"; return token::E1I2OP; }
 <normal>mux                     { return token::Mux; }
 <normal>validif                 { return token::Validif; }
@@ -116,12 +117,12 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>infer                   { return token::Infer; }
 <normal>mport                   { return token::Mport; }
 <normal>rdwr                    { return token::Rdwr; }
-<normal>{int}                   { yylval->strVal = strdup(yytext); return token::INT; }
-<normal>{rint}                  { yylval->strVal = strdup(yytext); return token::RINT; }
+<normal>{int}                   { yylval->strVal = arena->dupStr(yytext, yyleng); return token::INT; }
+<normal>{rint}                  { yylval->strVal = arena->dupStr(yytext, yyleng); return token::RINT; }
 <normal>{int_dec}               { if (angle_num == 0 && square_num == 0 && parenthesis_num == 0 && bracket_num != 0) { \
-                                    yylval->name = strdup(yytext); return token::ID; \
+                                    yylval->name = arena->dupStr(yytext, yyleng); return token::ID; \
                                   } \
-                                  yylval->strVal = strdup(yytext); return token::INT; }
+                                  yylval->strVal = arena->dupStr(yytext, yyleng); return token::INT; }
 <normal>data-type               { return token::DataType; }
 <normal>depth                   { return token::Depth; }
 <normal>read-latency            { return token::ReadLatency; }
@@ -161,8 +162,8 @@ info        [0-9A-Za-z.{}:,/ _-]+
 <normal>public                  { return token::Public; }
 <normal>define                  { return token::Define; }
 <normal>const                   { return token::Const; }
-<normal>{id}                    { yylval->name = strdup(yytext); return token::ID; }
-<normal>{string}                { yylval->strVal = strdup(yytext); return token::String; }
+<normal>{id}                    { yylval->name = arena->dupStr(yytext, yyleng); return token::ID; }
+<normal>{string}                { yylval->strVal = arena->dupStr(yytext, yyleng); return token::String; }
 <normal>"=>"                    { return token::RightArrow; }
 <normal>"<-"                    { return token::Leftarrow; }
 <normal>"<"                     { angle_num ++; return yytext[0];}

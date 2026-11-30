@@ -3,7 +3,6 @@
 #include "Parser.h"
 #include <future>
 #include <mutex>
-#include <condition_variable>
 
 #define MODULES_PER_TASK 5
 
@@ -14,11 +13,13 @@ typedef struct TaskRecord {
   int id;
 } TaskRecord;
 
-static std::vector<TaskRecord> *taskQueue;
-static std::mutex m;
-static std::condition_variable cv;
-static PList **lists;
-static PNode *globalRoot;
+struct ParseContext {
+  char* strbuf = nullptr;
+  std::vector<TaskRecord> taskQueue;
+  std::mutex m;
+  std::vector<PList*> lists;
+  PNode* globalRoot = nullptr;
+};
 
 static const char* moduleHeaderKeywords[] = {
   "module ",
@@ -60,41 +61,39 @@ static char* findNextModuleMarker(char* start) {
   }
 }
 
-void parseFunc(char *strbuf, int tid) {
+static void parseFunc(ParseContext* ctx, ParseArena* arena) {
   while (true) {
-    std::unique_lock lk(m);
-    cv.wait(lk, []{ return !taskQueue->empty(); });
-    auto e = taskQueue->back();
-    taskQueue->pop_back();
-    lk.unlock();
-    cv.notify_one();
+    TaskRecord e;
+    {
+      std::lock_guard<std::mutex> lk(ctx->m);
+      e = ctx->taskQueue.back();
+      ctx->taskQueue.pop_back();
+    }
 
     if (e.id == -1) { return; }
     //Log("e.offset = %ld, e.lineno = %d", e.offset, e.lineno);
-    //for (int i = 0; i < 100; i ++) { putchar(strbuf[e.offset + i]); } putchar('\n');
+    //for (int i = 0; i < 100; i ++) { putchar(ctx->strbuf[e.offset + i]); } putchar('\n');
 
-    std::istringstream *streamBuf = new std::istringstream(strbuf + e.offset);
-    Parser::Lexical *lexical = new Parser::Lexical(*streamBuf, std::cout);
-    Parser::Syntax *syntax = new Parser::Syntax(lexical);
-    lexical->set_lineno(e.lineno);
-    syntax->parse();
+    std::istringstream streamBuf(ctx->strbuf + e.offset);
+    Parser::Lexical lexical(streamBuf, std::cout, arena);
+    Parser::Syntax syntax(&lexical);
+    lexical.set_lineno(e.lineno);
+    syntax.parse();
 
-    lists[e.id] = lexical->list;
+    ctx->lists[e.id] = lexical.list;
     if (e.id == 0) {
-      assert(lexical->root != NULL);
-      globalRoot = lexical->root;
+      assert(lexical.root != NULL);
+      ctx->globalRoot = lexical.root;
     }
-
-    delete syntax;
-    delete lexical;
-    delete streamBuf;
   }
 }
 
-PNode* parseFIR(char *strbuf) {
-  taskQueue = new std::vector<TaskRecord>;
+ParsedAST parseFIR(char *strbuf) {
+  ParseContext ctx;
+  ctx.strbuf = strbuf;
   const int nrThread = globalConfig.NumThreads;
-  std::future<void> *threads = new std::future<void> [nrThread];
+  std::vector<std::future<void>> threads(nrThread);
+  std::vector<ParseArena> arenas(nrThread);
 
   // create tasks
   char *prev = strbuf;
@@ -111,7 +110,7 @@ PNode* parseFIR(char *strbuf) {
   modules = moduleMarkers.size();
 
   if (moduleMarkers.empty()) {
-    taskQueue->push_back(TaskRecord{prev - strbuf, strlen(prev) + 1, next_lineno, id});
+    ctx.taskQueue.push_back(TaskRecord{prev - strbuf, strlen(prev) + 1, next_lineno, id});
     id ++;
   } else {
     size_t idx = 0;
@@ -127,7 +126,7 @@ PNode* parseFIR(char *strbuf) {
         for (char *q = prev; (q = strchr(q, '\n')) != NULL; next_lineno ++, q ++);
         next_lineno ++; // '\0' is overwritten originally from '\n', so count it
       }
-      taskQueue->push_back(TaskRecord{prev - strbuf, strlen(prev) + 1, prev_lineno, id});
+      ctx.taskQueue.push_back(TaskRecord{prev - strbuf, strlen(prev) + 1, prev_lineno, id});
       id ++;
       if (isEnd) break;
       prev = split + 1;
@@ -136,36 +135,33 @@ PNode* parseFIR(char *strbuf) {
   }
   printf("[Parser] using %d threads to parse %d modules with %d tasks\n",
       nrThread, modules, id);
-  lists = new PList* [id];
+  ctx.lists.assign(id, nullptr);
   for (int i = 0; i < nrThread; i ++) {
-    taskQueue->push_back(TaskRecord{0, 0, -1, -1}); // exit flags
+    ctx.taskQueue.push_back(TaskRecord{0, 0, -1, -1}); // exit flags
   }
 
   // sort to handle the largest module first
-  std::sort(taskQueue->begin(), taskQueue->end(),
+  std::sort(ctx.taskQueue.begin(), ctx.taskQueue.end(),
       [](TaskRecord &a, TaskRecord &b){ return a.len < b.len; });
 
   // create threads
   for (int i = 0; i < nrThread; i ++) {
-    threads[i] = async(std::launch::async, parseFunc, strbuf, i);
+    threads[i] = std::async(std::launch::async, parseFunc, &ctx, &arenas[i]);
   }
 
   for (int i = 0; i < nrThread; i ++) {
     printf("[Parser] waiting for thread %d/%d...\n", i, nrThread - 1);
     threads[i].get();
   }
-  assert(taskQueue->empty());
+  assert(ctx.taskQueue.empty());
 
   printf("[Parser] merging lists...\n");
   TIMER_START(MergeList);
   for (int i = 1; i < id; i ++) {
-    lists[0]->concat(lists[i]);
+    ctx.lists[0]->concat(ctx.lists[i]);
   }
-  globalRoot->child.assign(lists[0]->siblings.begin(), lists[0]->siblings.end());
+  ctx.globalRoot->child.assign(ctx.lists[0]->siblings.begin(), ctx.lists[0]->siblings.end());
   TIMER_END(MergeList);
 
-  delete [] lists;
-  delete [] threads;
-  delete taskQueue;
-  return globalRoot;
+  return ParsedAST{ctx.globalRoot, std::move(arenas)};
 }

@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "graph.h"
+#include "os.h"
 
 #include <sstream>
 #include <thread>
@@ -30,7 +31,7 @@
 #define GSIM_CXX_VERSION "UNKNOWN"
 #endif
 
-PNode* parseFIR(char *strbuf);
+ParsedAST parseFIR(char *strbuf);
 void preorder_traversal(PNode* root);
 graph* AST2Graph(PNode* root);
 void inferAllWidth();
@@ -367,16 +368,22 @@ int main(int argc, char** argv) {
   char *strbuf;
   FUNC_TIMER(strbuf = readFile(InputFileName, size, mapSize));
 
-  PNode* globalRoot;
-  FUNC_TIMER(globalRoot= parseFIR(strbuf));
+  ParsedAST ast;
+  FUNC_TIMER(ast = parseFIR(strbuf));
   munmap(strbuf, mapSize);
 
   if (globalConfig.ParseOnly) {
+    ast.clear();
     TIMER_END(total);
     return 0;
   }
 
-  FUNC_WRAPPER(g = AST2Graph(globalRoot), "Init");
+  FUNC_WRAPPER(g = AST2Graph(ast.root), "Init");
+  ast.clear(); 
+  // Currently GSIM doesn't use threads anymore after this point
+  // So release memory for other threads manually here
+  // Remove this if GSIM itself got multi-threaded in future
+  os::releaseMemory();
 
   FUNC_TIMER(g->splitArray());
 

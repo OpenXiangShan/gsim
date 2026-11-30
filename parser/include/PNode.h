@@ -6,7 +6,9 @@
 #ifndef PNODE_H
 #define PNODE_H
 
+#include <deque>
 #include <initializer_list>
+#include <memory>
 
 /**
  * @class PList
@@ -113,6 +115,9 @@ class PNode {
    */
   PNode(const char* str, int _lineno = -1) { name = std::string(str); lineno = _lineno; }
 
+  static void* operator new(size_t) = delete;
+  static void* operator new[](size_t) = delete;
+
   /**
    * @brief A vector of child nodes.
    */
@@ -161,16 +166,55 @@ class PList {
   PList(PNode* pnode) { siblings.push_back(pnode); }
   PList() {}
 
+  static void* operator new(size_t) = delete;
+  static void* operator new[](size_t) = delete;
+
   std::vector<PNode*> siblings;
 
   void append(PNode* pnode);
   void concat(PList* plist);
 };
 
-PNode* newPNode(PNodeType type, int lineno = -1);
-PNode* newPNode(PNodeType type, int lineno, const char* name,
-                std::initializer_list<PNode*> children = {});
-PNode* newPNodeWithInfo(PNodeType type, int lineno, const char* info, const char* name,
-                        std::initializer_list<PNode*> children = {});
+class ParseArena {
+  struct CharBlock {
+    std::unique_ptr<char[]> data;
+    size_t used = 0;
+    size_t cap = 0;
+  };
+  static constexpr size_t INITIAL_CHAR_BLOCK = 64 * 1024;    // 64 KiB
+  static constexpr size_t MAX_CHAR_BLOCK     = 1024 * 1024;  // 1 MiB
+
+  std::vector<CharBlock> strBlocks;
+  std::deque<PNode> nodes;
+  std::deque<PList> lists;
+
+ public:
+  ParseArena() = default;
+  ParseArena(const ParseArena&) = delete;
+  ParseArena& operator=(const ParseArena&) = delete;
+  ParseArena(ParseArena&&) = default;
+  ParseArena& operator=(ParseArena&&) = default;
+
+  const char* dupStr(const char* s, size_t len);
+  const char* dupStr(const char* s);
+
+  PNode* newPNode(PNodeType type, int lineno = -1);
+  PNode* newPNode(PNodeType type, int lineno, const char* name,
+                  std::initializer_list<PNode*> children = {});
+  PNode* newPNodeWithInfo(PNodeType type, int lineno, const char* info, const char* name,
+                          std::initializer_list<PNode*> children = {});
+  PList* newPList();
+  PList* newPList(PNode* first);
+};
+
+struct ParsedAST {
+  PNode* root = nullptr;
+  std::vector<ParseArena> arenas;
+
+  void clear() {
+    root = nullptr;
+    arenas.clear();
+  }
+};
 
 #endif
