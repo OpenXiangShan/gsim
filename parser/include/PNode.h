@@ -6,6 +6,7 @@
 #ifndef PNODE_H
 #define PNODE_H
 
+#include <cstdint>
 #include <deque>
 #include <initializer_list>
 #include <memory>
@@ -85,8 +86,6 @@ enum PNodeType{
   P_PARAMS
 };
 
-enum PNodeState { VALID_PNODE, CONSTANT_PNODE };
-
 class AggrType;
 
 /**
@@ -96,6 +95,10 @@ class AggrType;
  */
 class PNode {
  public:
+  // At least as of FIRRTL 6, a PNode holds at most 2 extraInfo entries
+  // (used by primop_1expr2int for hi/lo). Increase this limit directly if more are needed.
+  static constexpr uint8_t MAX_EXTRA_INFO = 2;
+
   /**
    * @brief Default constructor.
    */
@@ -106,14 +109,14 @@ class PNode {
    *
    * @param _type The type of the node.
    */
-  PNode(PNodeType _type, int _lineno = -1) { type = _type; lineno = _lineno; }
+  PNode(PNodeType _type, int _lineno = -1) : type(_type), lineno(_lineno) {}
 
   /**
    * @brief Constructor with a string parameter.
    *
    * @param str The string value of the node.
    */
-  PNode(const char* str, int _lineno = -1) { name = std::string(str); lineno = _lineno; }
+  PNode(const char* str, int _lineno = -1) : name(str ? str : ""), lineno(_lineno) {}
 
   static void* operator new(size_t) = delete;
   static void* operator new[](size_t) = delete;
@@ -122,23 +125,14 @@ class PNode {
    * @brief A vector of child nodes.
    */
   std::vector<PNode*> child;
-  std::string info;
-  std::string name;
-  std::vector<std::string> extraInfo;
-  PNodeType type;
+  const char* info = "";
+  const char* name = "";
+  const char* extraInfo[MAX_EXTRA_INFO] = {nullptr, nullptr};
+  PNodeType type = P_EMPTY;
   int width = 0;
-  int lineno;
-  bool sign = 0;
-  // AggrType* aggrType = NULL;
-  int id = -1;
-  /**
-   * @brief set valid_node to CONSTANT_PNODE
-   */
-  PNodeState status = VALID_PNODE;
-  /**
-   * @brief used for CONSTANT_PNODE
-   */
-  std::string consVal;
+  int lineno = -1;
+  uint8_t extraCount = 0;
+  bool sign = false;
 
   void appendChild(PNode* p);
   void appendExtraInfo(const char* info);
@@ -146,8 +140,8 @@ class PNode {
   void setWidth(int _width);
   int getChildNum();
   PNode* getChild(int idx);
-  int getExtraNum() { return extraInfo.size(); }
-  std::string getExtra(int idx) { return extraInfo[idx]; }
+  int getExtraNum() const { return extraCount; }
+  const char* getExtra(int idx) const;
   void setSign(bool s) { sign = s; }
 };
 
