@@ -22,22 +22,53 @@ class Node;
 /* AST Node */
 enum PNodeType{
   P_EMPTY,
+  // Root of a circuit,
+  //  name: Name of top module
+  //  child: All modules of this circuit
   P_CIRCUIT,
+  // A module,
+  //  name: Identifier of module
+  //  child0: P_PORTS, port node of this module
+  //  child1: P_STATEMENTS
   P_MOD,
   P_EXTMOD,
   P_INTMOD,
+  // Ports of a module
+  //  child: P_INPUTs and P_OUTPUTs
   P_PORTS,
   P_INPUT,
   P_OUTPUT,
+  // Define a wire
+  //  name: Identifier of wire
+  //  child: type of the wire
   P_WIRE_DEF,
+  // Register without reset
+  //  name: Identifier of reg
+  //  child0: type of the reg
+  //  child1: P_REF, clock
   P_REG_DEF,
+  // Register with reset
+  //  name: Identifier of reg
+  //  child0: type of the reg
+  //  child1: P_REF, clock
+  //  child2: P_REF, reset
+  //  child3: reset value
   P_REG_RESET_DEF,
+  // Instance of a module
+  //  name: name of the instance
+  //  extraInfo: string, name of the module
   P_INST,
   P_NODE,
+  // Connection
+  //  child0: LVal: ref
+  //  child1: RVal: expr
   P_CONNECT,
+  // Partial connect, removed in FIRRTL 2.0.0
   P_PAR_CONNECT,
   P_WHEN,
   P_SEQ_MEMORY,
+  // CHIRRTL CMem
+  //  child0: P_DATATYPE
   P_COMB_MEMORY,
   P_WRITE,
   P_READ,
@@ -49,8 +80,12 @@ enum PNodeType{
   P_RUW,
   P_RLATENCT,
   P_WLATENCT,
+  // Wrapper of a type, for CHIRRTL MEM
+  //  child0: the type
   P_DATATYPE,
   P_DEPTH,
+  // Reference of a node
+  //  child0: the node
   P_REF,
   P_REF_DOT,
   P_REF_IDX_INT,
@@ -59,12 +94,23 @@ enum PNodeType{
   P_1EXPR,
   P_1EXPR1INT,
   P_1EXPR2INT,
+  // Field of an aggregate
+  //  child: type
   P_FIELD,
+  // Like P_FIELD but flipped
   P_FLIP_FIELD,
+  // Aggregate array
+  //  child: type
+  //  extraInfo: string, size of the array
   P_AG_ARRAY,
+  // Aggregate type
+  //  child: P_FIELDs and P_FLIP_FIELDs
   P_AG_FIELDS,
+  // Clock signal, it's TypeInfo will be `clock = true`, `reset = UINTREST`
   P_Clock,
+  // ASync-reset signal
   P_ASYRESET,
+  // Sync-reset signal
   P_RESET,
   P_INT_TYPE,
   P_PROBE,
@@ -74,6 +120,12 @@ enum PNodeType{
   P_STATEMENTS,
   P_PRINTF,
   P_EXPRS,
+  // An assert
+  //  child0: clock
+  //  child1: enable
+  //  child2: predicate
+  //  [child3]: P_EXPRS, arguments to format string
+  //  extrainfo: format string
   P_ASSERT,
   P_STOP, // exit
   P_INDEX,
