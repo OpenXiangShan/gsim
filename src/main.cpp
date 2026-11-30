@@ -31,7 +31,7 @@
 #define GSIM_CXX_VERSION "UNKNOWN"
 #endif
 
-ParsedAST parseFIR(char *strbuf);
+ParsedAST parseFIR(const char *strbuf, size_t size);
 void preorder_traversal(PNode* root);
 graph* AST2Graph(PNode* root);
 void inferAllWidth();
@@ -336,17 +336,19 @@ static char* parseCommandLine(int argc, char** argv) {
   assert(0);
 }
 
-static char* readFile(const char *InputFileName, size_t &size, size_t &mapSize) {
+static const char* readFile(const char *InputFileName, size_t &size) {
   int fd = open(InputFileName, O_RDONLY);
   assert(fd != -1);
   struct stat sb;
   int ret = fstat(fd, &sb);
   assert(ret != -1);
-  size = sb.st_size + 1;
-  mapSize = (size + 4095) & ~4095L;
-  char *buf = (char *)mmap(NULL, mapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-  assert(buf != (void *)-1);
-  buf[size - 1] = '\0';
+  size = static_cast<size_t>(sb.st_size);
+  if (size == 0) {
+    close(fd);
+    return nullptr;
+  }
+  const char *buf = (const char *)mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  assert(buf != MAP_FAILED);
   close(fd);
   return buf;
 }
@@ -364,13 +366,13 @@ int main(int argc, char** argv) {
   static int dumpIdx = 0;
   const char *InputFileName = parseCommandLine(argc, argv);
 
-  size_t size = 0, mapSize = 0;
-  char *strbuf;
-  FUNC_TIMER(strbuf = readFile(InputFileName, size, mapSize));
+  size_t size = 0;
+  const char *strbuf = nullptr;
+  FUNC_TIMER(strbuf = readFile(InputFileName, size));
 
   ParsedAST ast;
-  FUNC_TIMER(ast = parseFIR(strbuf));
-  munmap(strbuf, mapSize);
+  FUNC_TIMER(ast = parseFIR(strbuf, size));
+  if (strbuf) munmap(const_cast<char *>(strbuf), size);
 
   if (globalConfig.ParseOnly) {
     ast.clear();
