@@ -473,7 +473,7 @@ static void printUsage(const char* ProgName) {
             << "      --trace-init-sources=DIR    Record FIRRTL origins and assignments for the pipeline's Init inventory.\n"
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
-            << "      --semantic-node-exchange-mode=MODE trace (five files, default) or snapshot (two files).\n"
+            << "      --semantic-node-exchange-mode=MODE trace (default) or snapshot (Node and edge tables).\n"
             << "      --semantic-node-exchange-stage=STAGE Snapshot: Init, SplitArray (default), DetectLoop, TopoSort, InferAllWidth, RemoveDeadNodes0, ExprOpt, UsedBits, SplitNodes, AfterSplitNodes, RemoveDeadNodes1, ConstantAnalysis, RemoveDeadNodes2, AliasAnalysis, PatternDetect, CommonExpr, RemoveDeadNodes3; F32 writes P0-P4; F33 writes Q0-Q2; F34 writes R0-R4; F34R0 writes R0; F34Alias writes R0-R1.\n"
             << "      --semantic-node-exchange-pass=PASS Trace: splitArray (default), dce, pipeline, pipeline-from-PASS, or a native pass stage.\n"
             << "      --semantic-node-exchange-rhs=FILE Export only RHS signatures, for FILE names plus direct sources (empty argument selects all).\n"

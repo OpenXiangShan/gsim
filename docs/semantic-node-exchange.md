@@ -1,7 +1,7 @@
 # Public SemanticNode exchange
 
-`semantic-node-exchange.v1` exports the current named Node boundaries. It does
-not export ENode payloads, scheduling edges, or the AST aggregate/scope inventory.
+`semantic-node-exchange.v1` exports the current named Node boundaries. Snapshot
+mode also exports live Node adjacency for graph analysis.
 
 ```sh
 gsim --semantic-node-exchange=ptmp/public-nodes \
@@ -32,9 +32,24 @@ gsim --semantic-node-exchange=ptmp/init-nodes \
   --stop-after-stage=Init input.fir
 ```
 
-Snapshot mode writes only `nodes.tsv` and `connections.tsv`. Its stage can be
-`Init` or `SplitArray` (default). `--trace-input-sha256` optionally supplies a
+Snapshot mode writes `nodes.tsv`, `connections.tsv`, `node-details.tsv`,
+`bit-slices.tsv`, `edges.tsv`, and `native-adjacency.tsv`. A snapshot stage
+can be `Init`, `SplitArray` (default), `RemoveDeadNodes3`, or another stage
+listed in `gsim --help`. `--trace-input-sha256` optionally supplies a
 caller-verified source identity to either export mode.
+
+`edges.tsv` projects resolved `dependency` connections onto `src_id` and
+`dst_id`, ordered by the two numeric IDs. It keeps actual self edges. For
+example, a dependency from Node 17 to Node 42 yields `17<TAB>42`.
+`native-adjacency.tsv` uses the same columns for `Node::next` pairs whose
+endpoints are live in the snapshot. Both tables use the snapshot identity
+metadata and completion footer.
+
+`synchronous-reset-reads.tsv` records the source of each resolved dependency
+read by a `UINTRESET` register's native reset tree, the current-state Node and
+its live paired next-state Node. Rows contain `src_id`, `current_id` and
+`next_id`, ordered by those IDs. GSIM's `mergeResetAll` uses this reset tree
+for both state endpoints.
 
 To export the native transactions through the fourth dead-node elimination:
 

@@ -799,13 +799,18 @@ struct SemanticNodeExchange::Impl {
         ",\"exchange_session_id\":" + jsonString(sessionId);
   }
 
-  void writeSnapshot(const SemanticNodeSnapshot& snapshot, const std::string& prefix,
-                     const std::string& stage, const std::string& snapshotId) {
+  std::string snapshotMetadata(const std::string& stage, const std::string& snapshotId) const {
     std::string metadata = namespaceJson() + ",\"snapshot_id\":" + jsonString(snapshotId) +
         ",\"root_name\":" + jsonString(graph.name) + ",\"stage\":" + jsonString(stage) +
         ",\"pass_instance\":" + jsonString(pass.instance) +
         ",\"producer_version\":" + jsonString(GSIM_VERSION);
     if (!inputSha256.empty()) metadata += ",\"input_identity\":{\"sha256\":" + jsonString(inputSha256) + '}';
+    return metadata;
+  }
+
+  void writeSnapshot(const SemanticNodeSnapshot& snapshot, const std::string& prefix,
+                     const std::string& stage, const std::string& snapshotId) {
+    const auto metadata = snapshotMetadata(stage, snapshotId);
     std::ofstream nodes(directory / (prefix + "nodes.tsv"));
     if (!nodes) throw std::runtime_error("Cannot open SemanticNode snapshot Nodes");
     nodes << "#meta\t{" << metadata << ",\"table\":\"nodes\"}\n"
@@ -874,6 +879,65 @@ struct SemanticNodeExchange::Impl {
     slices << "#footer\t{\"complete\":true,\"rowCount\":" << graph.bitSliceSources.size() << "}\n";
     slices.close();
     checkFile(slices);
+  }
+
+  void writeDirectedEdges(const SemanticNodeSnapshot& snapshot, const std::string& metadata) {
+    std::ofstream edges(directory / "edges.tsv");
+    checkFile(edges);
+    edges << "#meta\t{" << metadata << ",\"table\":\"edges\",\"relation\":\"resolved_dependency\"}\n"
+          << "src_id\tdst_id\n";
+    size_t edgeCount = 0;
+    for (const auto& connection : snapshot.connections) {
+      if (connection.kind != "dependency" || connection.resolution != "resolved") continue;
+      edges << connection.source << '\t' << connection.target << '\n';
+      ++edgeCount;
+    }
+    edges << "#footer\t{\"complete\":true,\"rowCount\":" << edgeCount << "}\n";
+    edges.close();
+    checkFile(edges);
+
+    std::ofstream native(directory / "native-adjacency.tsv");
+    checkFile(native);
+    native << "#meta\t{" << metadata << ",\"table\":\"native-adjacency\",\"relation\":\"node_next\"}\n"
+           << "src_id\tdst_id\n";
+    std::vector<int> targets;
+    size_t nativeCount = 0;
+    for (Node* source : liveNodes(graph)) {
+      targets.clear();
+      for (const Node* target : source->next)
+        if (snapshot.nodes.count(target->id)) targets.push_back(target->id);
+      std::sort(targets.begin(), targets.end());
+      for (int target : targets) native << source->id << '\t' << target << '\n';
+      nativeCount += targets.size();
+    }
+    native << "#footer\t{\"complete\":true,\"rowCount\":" << nativeCount << "}\n";
+    native.close();
+    checkFile(native);
+  }
+
+  void writeSynchronousResetReads(const SemanticNodeSnapshot& snapshot, const std::string& metadata) {
+    std::ofstream out(directory / "synchronous-reset-reads.tsv");
+    checkFile(out);
+    out << "#meta\t{" << metadata << ",\"table\":\"synchronous-reset-reads\"}\n"
+        << "src_id\tcurrent_id\tnext_id\n";
+    std::set<std::tuple<int, int, int>> rows;
+    for (const Node* current : liveNodes(graph)) {
+      if (current->type != NODE_REG_SRC || current->reset != UINTRESET || !current->resetTree) continue;
+      const Node* next = current->regNext;
+      if (!next || next->type != NODE_REG_DST || next->regNext != current ||
+          next->status != VALID_NODE || !snapshot.nodes.count(next->id)) continue;
+      ENode* root = current->resetTree->getRoot();
+      if (!root || root->opType != OP_RESET) continue;
+      std::set<Node*> inputs;
+      getENodeRelyNodes(root, inputs);
+      for (const Node* source : inputs)
+        if (snapshot.connections.count({source->id, current->id, "dependency", "resolved", {}, {}}))
+          rows.emplace(source->id, current->id, next->id);
+    }
+    for (const auto& [source, current, next] : rows) out << source << '\t' << current << '\t' << next << '\n';
+    out << "#footer\t{\"complete\":true,\"rowCount\":" << rows.size() << "}\n";
+    out.close();
+    checkFile(out);
   }
 
   void touch(Node* node, const char* reason) {
@@ -1408,7 +1472,11 @@ struct SemanticNodeExchange::Impl {
     }
     const auto actual = SemanticNodeSnapshot::capture(graph);
     assignConnectionIds(actual);
-    writeSnapshot(actual, "", stage, sessionId + "-snapshot");
+    const auto snapshotId = sessionId + "-snapshot";
+    writeSnapshot(actual, "", stage, snapshotId);
+    const auto metadata = snapshotMetadata(stage, snapshotId);
+    writeDirectedEdges(actual, metadata);
+    writeSynchronousResetReads(actual, metadata);
     const auto& selection = globalConfig.SemanticNodeExchangeStage;
     if (selection == "F33" || selection == "F34" || selection == "F34R0" || selection == "F34Alias") {
       // ConstantAnalysis removes constants from execution membership while

@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
   ENode* reset = new ENode(OP_RESET);
   reset->child = {new ENode(&input), new ENode(&state)};
   state.resetTree = new ExpTree(reset, &state);
+  state.reset = UINTRESET;
   memory.set_memory(8, 0, 1);
   memory.add_member(&reader);
   memory.add_member(&writer);
@@ -102,6 +103,32 @@ int main(int argc, char** argv) {
   Assert(!std::filesystem::exists(directory / "snapshot/evolution.tsv"), "snapshot must not invent evolution");
   Assert(read(directory / "snapshot/nodes.tsv").find("input\\tline\\nslash\\\\") != std::string::npos,
          "TSV did not escape native Node name");
+  const auto edgeRow = [](const Node& source, const Node& target) {
+    return std::to_string(source.id) + '\t' + std::to_string(target.id) + '\n';
+  };
+  const auto edgeBody = [&](const char* name) {
+    const auto table = read(directory / "snapshot" / name);
+    return table.substr(table.find('\n') + 1);
+  };
+  const std::string edgeHeader = "src_id\tdst_id\n";
+  Assert(edgeBody("edges.tsv") == edgeHeader + edgeRow(input, array) + edgeRow(input, state) +
+         edgeRow(input, next) + edgeRow(input, reader) + edgeRow(input, writer) + edgeRow(array, output) +
+         edgeRow(output, writer) + edgeRow(state, state) + "#footer\t{\"complete\":true,\"rowCount\":8}\n",
+         "directed edge table differs from the resolved dependencies");
+  Assert(edgeBody("native-adjacency.tsv") == edgeHeader + edgeRow(unsupported, input) +
+         "#footer\t{\"complete\":true,\"rowCount\":1}\n", "native adjacency does not reflect Node::next");
+  const std::string resetHeader = "src_id\tcurrent_id\tnext_id\n";
+  const auto resetRow = [&](const Node& source) {
+    return std::to_string(source.id) + '\t' + std::to_string(state.id) + '\t' + std::to_string(next.id) + '\n';
+  };
+  Assert(edgeBody("synchronous-reset-reads.tsv") == resetHeader + resetRow(input) + resetRow(state) +
+         "#footer\t{\"complete\":true,\"rowCount\":2}\n", "synchronous reset tree reads were not exported");
+  state.reset = ASYRESET;
+  SemanticNodeExchange asyncSnapshot(circuit, (directory / "async").string(), "snapshot");
+  asyncSnapshot.finishSnapshot("Init");
+  const auto asyncTable = read(directory / "async/synchronous-reset-reads.tsv");
+  Assert(asyncTable.substr(asyncTable.find('\n') + 1) ==
+         resetHeader + "#footer\t{\"complete\":true,\"rowCount\":0}\n", "async reset was exported as synchronous");
 
   SemanticNodeExchange trace(circuit, (directory / "trace").string(), "trace");
   Assert(circuit.semanticNodeRunId == runId && !runId.empty(), "same native graph changed run identity across exports");
