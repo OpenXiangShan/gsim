@@ -42,6 +42,9 @@
   dynamic subscript expressions, including chained index aliases. The runtime
   compares same-cycle allocation and event updates against an independent model.
 
+- sync-reset-hold.fir: Checks synchronous reset priority over enabled writes and
+  subsequent disabled-write holds for zero and nonzero reset values.
+
 - fst-custom-timestamp.fir: Checks caller-provided FST dump timestamps (including
   `t = 0` and non-unit steps independent of `gsim_cycle`), `const`-qualified
   `get_cycles()`, the 0-arg `dump()` overload, `stderr` warnings and ignore
