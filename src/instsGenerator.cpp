@@ -1195,7 +1195,7 @@ valInfo* ENode::instsHead(Node* node, std::string lvalue, bool isRoot) {
     ret->setConsStr();
   } else {
     if (Child(0, sign)) {
-      ret->valStr = "(" + Cast(width, sign) + ChildInfo(0, valStr) + shiftBits(n, ShiftDir::Right) + ")";
+      ret->valStr = "(" + Cast(ChildInfo(0, width), sign) + ChildInfo(0, valStr) + shiftBits(n, ShiftDir::Right) + ")";
     }  else {
       ret->valStr = "(" + ChildInfo(0, valStr) + shiftBits(n, ShiftDir::Right) + ")";
     }

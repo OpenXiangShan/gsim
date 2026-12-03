@@ -55,3 +55,5 @@
   operands, both top-level and inside `when`/`layerblock`), missing `format`
   fallback, legacy 3-operand FIRRTL `assert` compatibility, and elimination of
   `pred=0` asserts whose enable folds to `0` during instruction generation.
+- signed-head.fir: Checks signed high-byte extraction across all sixteen-bit
+  input values when the result storage is narrower than the source.
