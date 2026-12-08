@@ -2,7 +2,7 @@
   description = "GSIM: A Fast RTL Simulator for Large-Scale Designs";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   };
 
   outputs = { self, nixpkgs, ... }:
