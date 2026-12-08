@@ -1,13 +1,11 @@
 #include "common.h"
 #include "partitionTrace.h"
-#include <climits>
 #include <cstddef>
+#include <cstdio>
 #include <map>
 #include <memory>
-#include <cstdio>
 #include <queue>
 #include <stack>
-#include <map>
 #include <tuple>
 
 #ifndef GSIM_VERSION
@@ -18,7 +16,6 @@ void graph::resort() {
   std::map<SuperNode*, int>times;
   std::stack<SuperNode*> s;
   std::set<SuperNode*> visited;
-  std::vector<SuperNode*> prevSuper(sortedSuper);
 
   size_t prevSize = sortedSuper.size();
   for (SuperNode* node : sortedSuper) {
@@ -50,7 +47,6 @@ void graph::resort() {
   orderAllNodes();
 }
 
-// coarsen phase
 void graph::graphCoarsen() {
   mergeResetAll();
   if (partitionTrace) {
@@ -58,109 +54,40 @@ void graph::graphCoarsen() {
     partitionTrace->snapshot("reset-groups", allReset);
     partitionTrace->snapshot("mergeResetAll", sortedSuper);
   }
-
-  mergeWhenNodes();
-  resort();
-  if (partitionTrace) partitionTrace->snapshot("mergeWhenNodes", sortedSuper);
-
-  mergeOut1();
-  if (partitionTrace) partitionTrace->snapshot("mergeOut1", sortedSuper);
-  mergeIn1();
-  if (partitionTrace) partitionTrace->snapshot("mergeIn1", sortedSuper);
-  mergeSublings();
 }
 
-// initial partition
-
 void graph::graphInitPartition() {
-  printf("[graphPartition] Setting the maximum size of a superNode to %d\n", globalConfig.SuperNodeMaxSize);
-  /*
-  Kernighan’s algorithm: new part start at x
-  * cost：C(x) = sum(i<x<=j)(cij)
-  * T(x): partial cost 
-    - T(1) = 0
-    - T(x) = C(x) + T(y)
-  * dynamic programming
-  */
-  std::vector<int> T(sortedSuper.size() + 1, INT_MAX);
-  std::vector<int> b(sortedSuper.size() + 1, -1); // backtrace
-  std::vector<int> C(sortedSuper.size() + 1, 0);
-  std::vector<int> internal(sortedSuper.size() + 1, 0);
-  /* compute C */
-  for (size_t idx = 0; idx < sortedSuper.size(); idx ++) {
-    for (SuperNode* next : sortedSuper[idx]->next) {
-      // printf("edge %d -> %d\n", sortedSuper[idx]->order, next->order);
-      for (int i = sortedSuper[idx]->order + 1; i <= next->order; i ++) {
-        C[i] ++;
-      }
-      internal[next->order] ++;
-    }
-  }
-  for (size_t i = 1; i < internal.size(); i ++) internal[i] += internal[i - 1];
-  // for (int i = 0; i < sortedSuper.size(); i ++) printf("C[%d] = %d internal[%d] = %d\n", i, C[i], i, internal[i]);
-  T[0] = 0;
-  /* compute T by dynamic programming */
-  for (size_t i = 0; i < sortedSuper.size(); i ++) {
-    // printf("T[%ld] = %d size %ld\n", i, T[i], sortedSuper[i]->member.size());
-    size_t nextBound = i + 1;
-    size_t accuCost = sortedSuper[i]->member.size();
-    for (; nextBound < sortedSuper.size() && accuCost + sortedSuper[nextBound]->member.size() <= globalConfig.SuperNodeMaxSize; nextBound ++) {
-      accuCost += sortedSuper[nextBound]->member.size();
-    }
-    /* update T[i + 1] to T[nextBound] that jmp at i */
-    int Cij = 0;
-    size_t traceSize = 0;
-    for (size_t j = i + 1; j <= nextBound; j ++) {
-      Cij += sortedSuper[j - 1]->next.size();
-      for (SuperNode* prev : sortedSuper[j - 1]->prev) {
-        if (prev->order >= (int)i) Cij --;
-      }
-      int newT = T[i] + Cij;
-      if (partitionTrace) {
-        traceSize += sortedSuper[j - 1]->member.size();
-        partitionTrace->row("window", i, j, traceSize, Cij, newT, T[j] > newT);
-      }
-      if(T[j] > newT) {
-        T[j] = newT;
-        b[j] = i;
+  const size_t capacity = std::max(1, globalConfig.SuperNodeMaxSize);
+  printf("[graphPartition] Packing topological order with a superNode capacity of %zu\n", capacity);
+  size_t begin = 0;
+  while (begin < sortedSuper.size()) {
+    SuperNode* bin = sortedSuper[begin];
+    size_t end = begin + 1;
+    // Special groups keep their identity and form boundaries in the topological order.
+    if (bin->superType == SUPER_VALID) {
+      size_t size = bin->member.size();
+      while (end < sortedSuper.size()) {
+        const SuperNode* next = sortedSuper[end];
+        if (next->superType != SUPER_VALID || size + next->member.size() > capacity) break;
+        size += next->member.size();
+        ++end;
       }
     }
-  }
-  std::set<int> cut;
-  int idx = sortedSuper.size();
-  while (b[idx] > 0) {
-    cut.insert(b[idx]);
-    idx = b[idx];
-  }
-  cut.insert(sortedSuper.size());
-  for (size_t i = 0; i < sortedSuper.size(); i ++) {
-    if (sortedSuper[i]->superType != SUPER_VALID) {
-      cut.insert(i);
-      if (i + 1 < sortedSuper.size()) cut.insert(i + 1);
-    }
-  }
-  // for (int i : cut) printf("cut %d\n", i);
-  
-  int cutBeg = 0;
-  for (int cutEnd : cut) {
-    if (cutBeg == cutEnd) continue;
-    SuperNode* master = sortedSuper[cutBeg];
-    if (partitionTrace) partitionTrace->row("cut", cutBeg, cutEnd, master->id);
-    for (int i = cutBeg + 1; i < cutEnd; i ++) {
+    if (partitionTrace) partitionTrace->row("cut", begin, end, bin->id);
+    for (size_t i = begin + 1; i < end; ++i) {
       SuperNode* memberSuper = sortedSuper[i];
-      if (partitionTrace) partitionTrace->decision("graphInitPartition", memberSuper, master, "merge");
+      if (partitionTrace) partitionTrace->decision("graphInitPartition", memberSuper, bin, "merge");
       for (Node* node : memberSuper->member) {
-        node->super = master;
+        node->super = bin;
       }
-      master->member.insert(master->member.end(), memberSuper->member.begin(), memberSuper->member.end());
+      bin->member.insert(bin->member.end(), memberSuper->member.begin(), memberSuper->member.end());
       memberSuper->member.clear();
     }
-    cutBeg = cutEnd;
+    begin = end;
   }
   removeEmptySuper();
   reconnectSuper();
 }
-
 
 #define REFINE_TYPE std::tuple<Node*, SuperNode*, int>
 #define REFINE_NODE(gain) std::get<0>(gain)
@@ -394,6 +321,7 @@ void graph::graphPartition() {
     trace->row("graph", name, globalConfig.NodeEvolutionInputSha256,
                globalConfig.SuperNodeMaxSize, globalConfig.MergeWhenSize, 7000, 30);
     trace->row("revision", GSIM_VERSION);
+    trace->row("algorithm", "topo-capacity-packing");
     trace->identify(sortedSuper);
     trace->snapshot("entry", sortedSuper);
   }
@@ -401,7 +329,7 @@ void graph::graphPartition() {
 /* coarsen phase */
   graphCoarsen();
   resort();
-  if (trace) trace->snapshot("mergeSublings", sortedSuper);
+  if (trace) trace->snapshot("topologicalOrder", sortedSuper);
   printf("[graphCoarsen] remove %ld superNodes (%ld -> %ld)\n", phaseSuper - sortedSuper.size(), phaseSuper, sortedSuper.size());
   if (dumpStage("DpProfileAfterCoarsen")) {
     if (trace) trace->finish();
@@ -412,6 +340,7 @@ void graph::graphPartition() {
   phaseSuper = sortedSuper.size();
   graphInitPartition();
   orderAllNodes();
+  when2mux();
   if (trace) {
     trace->snapshot("graphInitPartition", sortedSuper);
     trace->finish();
