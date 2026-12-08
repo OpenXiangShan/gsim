@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "common.h"
+#include "structureStats.h"
 #include "graph.h"
 #include "SemanticNodeExchange.h"
 #include <array>
@@ -470,6 +471,7 @@ static void printUsage(const char* ProgName) {
             << "      --trace-node-evolution=PATH Trace native splitArray decisions and source geometry as JSONL.\n"
             << "      --trace-alias-analysis=PATH Trace AliasAnalysis native node migrations as JSONL.\n"
             << "      --trace-partition=PATH      Trace graphPartition decisions and membership as TSV.\n"
+            << "      --structure-stats=DIR       Export partition counts and final graph membership/dependencies.\n"
             << "      --trace-init-sources=DIR    Record FIRRTL origins and assignments for the pipeline's Init inventory.\n"
             << "      --trace-input-sha256=SHA256 Caller-verified FIRRTL identity for evolution trace.\n"
             << "      --semantic-node-exchange=DIR Native public SemanticNode TSV export directory.\n"
@@ -521,6 +523,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_TRACE_NODE_EVOLUTION,
     OPT_TRACE_ALIAS_ANALYSIS,
     OPT_TRACE_PARTITION,
+    OPT_STRUCTURE_STATS,
     OPT_TRACE_INIT_SOURCES,
     OPT_TRACE_INPUT_SHA256,
     OPT_DUMP_EXPRESSIONS,
@@ -563,6 +566,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"trace-node-evolution", required_argument, nullptr, 0},
       {"trace-alias-analysis", required_argument, nullptr, 0},
       {"trace-partition", required_argument, nullptr, 0},
+      {"structure-stats", required_argument, nullptr, 0},
       {"trace-init-sources", required_argument, nullptr, 0},
       {"trace-input-sha256", required_argument, nullptr, 0},
       {"dump-expressions", required_argument, nullptr, 0},
@@ -668,6 +672,10 @@ static char* parseCommandLine(int argc, char** argv) {
                 case OPT_TRACE_PARTITION:
                   Assert(optarg[0] != '\0', "Partition trace path must not be empty");
                   globalConfig.PartitionTracePath = optarg;
+                  break;
+                case OPT_STRUCTURE_STATS:
+                  Assert(optarg[0] != '\0', "Structure stats directory must not be empty");
+                  globalConfig.StructureStatsDirectory = optarg;
                   break;
                 case OPT_TRACE_INIT_SOURCES:
                   Assert(optarg[0] != '\0', "Init source trace directory must not be empty");
@@ -1017,14 +1025,17 @@ int main(int argc, char** argv) {
   FUNC_WRAPPER(g->graphPartition(), "graphPartition");
 
   FUNC_WRAPPER(g->replicationOpt(), "Replication");
+  recordStructurePhase(*g, "Replication");
 
   // FUNC_WRAPPER(g->mergeRegister(), "MergeRegister");
 
   // FUNC_WRAPPER(g->constructRegs(), "ConstructRegs");
   FUNC_TIMER(g->generateStmtTree());
+  recordStructurePhase(*g, "GenerateStmtTree");
   if (handleStageBoundary(g, "GenerateStmtTree", dumpIdx)) return 0;
 
   FUNC_TIMER(g->instsGenerator());
+  recordStructurePhase(*g, "InstsGenerator");
   if (handleStageBoundary(g, "InstsGenerator", dumpIdx)) return 0;
 
   FUNC_WRAPPER(g->cppEmitter(), "Final");

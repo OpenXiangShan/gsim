@@ -19,6 +19,7 @@ struct Config {
   std::string NodeEvolutionTracePath;
   std::string AliasAnalysisTracePath;
   std::string PartitionTracePath;
+  std::string StructureStatsDirectory;
   std::string InitSourceTraceDirectory;
   std::string NodeEvolutionInputSha256;
   std::string SemanticNodeExchangePath;

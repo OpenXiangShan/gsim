@@ -3,6 +3,7 @@
 */
 
 #include "common.h"
+#include "structureStats.h"
 #include "util.h"
 
 #include <cstddef>
@@ -1201,6 +1202,7 @@ void graph::cppEmitter() {
 #endif
     }
   }
+  writeStructureSnapshot(*this, true);
   activeFlagNum = (superId + ACTIVE_WIDTH - 1) / ACTIVE_WIDTH;
   // avoid buffer overflow when accessing the last elements as uint64_t
   activeFlagNum = ROUNDUP(activeFlagNum, 8);

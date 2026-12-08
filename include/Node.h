@@ -32,6 +32,8 @@ enum NodeType{
   NODE_EXT,
 };
 
+const char* nativeNodeTypeName(NodeType type);
+
 enum NodeStatus{
   VALID_NODE,
   DEAD_NODE,

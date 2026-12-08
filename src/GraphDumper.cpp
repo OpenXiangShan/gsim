@@ -180,7 +180,7 @@ static void dumpSemantic(std::ostream& out, const Node* node) {
   out << ",\"line\":" << (node->sourceLine >= 0 ? node->sourceLine : node->lineno) << '}';
 }
 
-static std::string nodeTypeToStr(NodeType t) {
+const char* nativeNodeTypeName(NodeType t) {
   switch (t) {
     case NODE_INVALID: return "NODE_INVALID";
     case NODE_REG_SRC: return "NODE_REG_SRC";
@@ -347,7 +347,7 @@ static StructuralActivationStats collectStructuralActivationStats(const graph* g
       }
 
       if (targets.empty()) continue;
-      const std::string nodeTypeName = nodeTypeToStr(node->type);
+      const std::string nodeTypeName = nativeNodeTypeName(node->type);
       size_t boundaryTargets = 0;
       stats.activeSourceNodes ++;
       stats.activationEdges += targets.size();
@@ -486,7 +486,7 @@ class GraphJsonDumper {
   void dumpNode(const Node* node) {
     os << "    {\"id\": " << node->id << ", "
          << "\"name\": \"" << jsonEscape(node->name) << "\", "
-         << "\"type\": \"" << nodeTypeToStr(node->type) << "\", "
+         << "\"type\": \"" << nativeNodeTypeName(node->type) << "\", "
          << "\"status\": \"" << nodeStatusToStr(node->status) << "\", "
          << "\"width\": " << node->width << ", "
          << "\"sign\": " << node->sign << ", "
@@ -976,7 +976,7 @@ class ExpressionJsonlDumper {
     const bool isBoundary = reason != nullptr;
     const bool treesComplete = globalConfig.ExpressionClosure != "source-cuts" || !isBoundary || root;
     os << "{\"record\":\"node\",\"id\":" << node->id << ",\"name\":\"" << jsonEscape(node->name)
-       << "\",\"type\":\"" << nodeTypeToStr(node->type) << "\",\"status\":\"" << nodeStatusToStr(node->status)
+       << "\",\"type\":\"" << nativeNodeTypeName(node->type) << "\",\"status\":\"" << nodeStatusToStr(node->status)
        << "\",\"inventory\":\"" << location << "\",\"seed\":" << (seed ? "true" : "false")
        << ",\"verificationRoot\":" << (root ? "true" : "false")
        << ",\"closureBoundary\":" << (isBoundary ? "true" : "false")
@@ -1093,7 +1093,7 @@ class GraphStatsJsonDumper {
         enodeEdgeCount += cur->child.size();
         if (cur->nodePtr) {
           nodeRefCount ++;
-          nodeRefTargetTypes[nodeTypeToStr(cur->nodePtr->type)] ++;
+          nodeRefTargetTypes[nativeNodeTypeName(cur->nodePtr->type)] ++;
         } else {
           enodeOps[nativeExpressionOpName(cur->opType)] ++;
           if (cur->opType == OP_INT) intConstCount ++;
@@ -1168,7 +1168,7 @@ class GraphStatsJsonDumper {
     for (const Node* node : nodes) {
       nodeCount ++;
       if (node->super) uniqueSupers.insert(node->super);
-      nodeTypes[nodeTypeToStr(node->type)] ++;
+      nodeTypes[nativeNodeTypeName(node->type)] ++;
       nodeStatuses[nodeStatusToStr(node->status)] ++;
       edgeCount += node->next.size();
       depEdgeCount += node->depNext.size();

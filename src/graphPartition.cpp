@@ -1,5 +1,6 @@
 #include "common.h"
 #include "partitionTrace.h"
+#include "structureStats.h"
 #include <climits>
 #include <cstddef>
 #include <map>
@@ -53,6 +54,7 @@ void graph::resort() {
 // coarsen phase
 void graph::graphCoarsen() {
   mergeResetAll();
+  recordStructurePhase(*this, "mergeResetAll");
   if (partitionTrace) {
     partitionTrace->identify(allReset);
     partitionTrace->snapshot("reset-groups", allReset);
@@ -61,11 +63,14 @@ void graph::graphCoarsen() {
 
   mergeWhenNodes();
   resort();
+  recordStructurePhase(*this, "mergeWhenNodes");
   if (partitionTrace) partitionTrace->snapshot("mergeWhenNodes", sortedSuper);
 
   mergeOut1();
+  recordStructurePhase(*this, "mergeOut1");
   if (partitionTrace) partitionTrace->snapshot("mergeOut1", sortedSuper);
   mergeIn1();
+  recordStructurePhase(*this, "mergeIn1");
   if (partitionTrace) partitionTrace->snapshot("mergeIn1", sortedSuper);
   mergeSublings();
 }
@@ -388,6 +393,7 @@ void graph::graphPartition() {
   size_t totalSuper = sortedSuper.size();
   size_t phaseSuper = sortedSuper.size();
   orderAllNodes();
+  recordStructurePhase(*this, "entry", true);
   std::unique_ptr<PartitionTrace> trace;
   if (!globalConfig.PartitionTracePath.empty()) {
     trace = std::make_unique<PartitionTrace>(globalConfig.PartitionTracePath);
@@ -401,6 +407,7 @@ void graph::graphPartition() {
 /* coarsen phase */
   graphCoarsen();
   resort();
+  recordStructurePhase(*this, "mergeSublings");
   if (trace) trace->snapshot("mergeSublings", sortedSuper);
   printf("[graphCoarsen] remove %ld superNodes (%ld -> %ld)\n", phaseSuper - sortedSuper.size(), phaseSuper, sortedSuper.size());
   if (dumpStage("DpProfileAfterCoarsen")) {
@@ -412,6 +419,8 @@ void graph::graphPartition() {
   phaseSuper = sortedSuper.size();
   graphInitPartition();
   orderAllNodes();
+  recordStructurePhase(*this, "graphInitPartition");
+  writeStructureSnapshot(*this, false);
   if (trace) {
     trace->snapshot("graphInitPartition", sortedSuper);
     trace->finish();
