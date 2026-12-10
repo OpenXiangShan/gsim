@@ -198,10 +198,21 @@ ExpTree* mergeWhenTree(ExpTree* tree1, ExpTree* tree2) {
   return ret;
 }
 
+static void distributeDynamicTree(Node* node, ExpTree* tree, std::vector<Node*>& arrayMember,
+                                  size_t depth, ENode* guard, std::vector<int>& indices);
+
 void distributeTree(Node* node, ExpTree* tree, std::vector<Node*>& arrayMember) {
   Assert(arrayMember.size() == node->arrayEntryNum(), "arrayMember size %ld != arrayEntryNum %ld", arrayMember.size(), node->arrayEntryNum());
   int begin, end;
   std::tie(begin, end) = tree->getlval()->getIdx(node);
+  if (begin < 0) {
+    Assert(tree->getlval()->getChildNum() <= node->dimension.size(),
+           "array %s: lvalue has %ld indexes but array has %ld dimensions",
+           node->name.c_str(), tree->getlval()->getChildNum(), node->dimension.size());
+    std::vector<int> indices;
+    distributeDynamicTree(node, tree, arrayMember, 0, nullptr, indices);
+    return;
+  }
   Assert(begin >= 0 && end >= begin, "Invalid index for array %s: %d-%d", node->name.c_str(), begin, end);
   if (begin == end) {
     int idx = begin;
@@ -231,6 +242,69 @@ void distributeTree(Node* node, ExpTree* tree, std::vector<Node*>& arrayMember) 
         else arrayMember[idx]->assignTree.push_back(newTree);
       }
     }
+  }
+}
+
+/* A split array may also be written through a runtime index.  getIdx() then
+   reports (-1, -1), so there is no member range to distribute.  Rebuild such
+   a write as one guarded constant-index write per indexed member: the guard
+   chain fixes every indexed dimension to a concrete value and the resulting
+   tree goes through the normal static path, preserving conditional writes
+   and last-connect order.  A runtime value outside the dimension range
+   matches no guard and performs no write. */
+static void distributeDynamicTree(Node* node, ExpTree* tree, std::vector<Node*>& arrayMember,
+                                  size_t depth, ENode* guard, std::vector<int>& indices) {
+  ENode* lvalue = tree->getlval();
+  if (depth == lvalue->getChildNum()) {
+    ENode* fixedLvalue = lvalue->dup();
+    for (size_t i = 0; i < indices.size(); i ++) {
+      ENode* index = new ENode(OP_INDEX_INT);
+      index->addVal(indices[i]);
+      fixedLvalue->setChild(i, index);
+    }
+    ENode* root = tree->getRoot()->dup();
+    if (guard) {
+      ENode* when = new ENode(OP_WHEN);
+      when->addChild(guard);
+      when->addChild(root);
+      when->addChild(nullptr);
+      root = when;
+    }
+    distributeTree(node, new ExpTree(root, fixedLvalue), arrayMember);
+    return;
+  }
+
+  ENode* index = lvalue->getChild(depth);
+  int dimension = node->dimension[depth];
+  if (index->opType == OP_INDEX_INT) {
+    int value = index->values[0];
+    Assert(value >= 0 && value < dimension,
+           "constant index %d out of range for array %s (dimension %d)",
+           value, node->name.c_str(), dimension);
+    indices.push_back(value);
+    distributeDynamicTree(node, tree, arrayMember, depth + 1, guard, indices);
+    indices.pop_back();
+    return;
+  }
+
+  Assert(index->opType == OP_INDEX, "unexpected index type %d for array %s", index->opType, node->name.c_str());
+  for (int value = 0; value < dimension; value ++) {
+    ENode* condition = new ENode(OP_EQ);
+    condition->addChild(index->getChild(0)->dup());
+    ENode* constant = new ENode(OP_INT);
+    constant->strVal = std::to_string(value);
+    constant->width = upperLog2(dimension);
+    constant->sign = index->getChild(0)->sign;
+    condition->addChild(constant);
+    ENode* nextGuard = condition;
+    if (guard) {
+      nextGuard = new ENode(OP_AND);
+      nextGuard->addChild(guard->dup());
+      nextGuard->addChild(condition);
+    }
+    indices.push_back(value);
+    distributeDynamicTree(node, tree, arrayMember, depth + 1, nextGuard, indices);
+    indices.pop_back();
   }
 }
 
