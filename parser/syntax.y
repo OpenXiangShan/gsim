@@ -183,7 +183,9 @@ reference: ALLID  { $$ = newPNode(P_REF, synlineno(), $1); }
 chirrtl_memory_datatype: type { $$ = newPNode(P_DATATYPE, synlineno(), nullptr, {$1}); }
                        ;
 
-chirrtl_memory : SMem ALLID[name] ':' chirrtl_memory_datatype Ruw info { $$ = newPNodeWithInfo(P_SEQ_MEMORY , synlineno(), $info, $name, {$chirrtl_memory_datatype}); $$->appendExtraInfo($Ruw); }
+/* The read-under-write annotation is separated from the data type by a comma. */
+chirrtl_memory : SMem ALLID[name] ':' chirrtl_memory_datatype ',' Ruw info { $$ = newPNodeWithInfo(P_SEQ_MEMORY , synlineno(), $info, $name, {$chirrtl_memory_datatype}); $$->appendExtraInfo($Ruw); }
+               | SMem ALLID[name] ':' chirrtl_memory_datatype Ruw info { $$ = newPNodeWithInfo(P_SEQ_MEMORY , synlineno(), $info, $name, {$chirrtl_memory_datatype}); $$->appendExtraInfo($Ruw); }
                | SMem ALLID[name] ':' chirrtl_memory_datatype info     { $$ = newPNodeWithInfo(P_SEQ_MEMORY , synlineno(), $info, $name, {$chirrtl_memory_datatype}); }
                | CMem ALLID[name] ':' chirrtl_memory_datatype info     { $$ = newPNodeWithInfo(P_COMB_MEMORY, synlineno(), $info, $name, {$chirrtl_memory_datatype}); }
                ;
