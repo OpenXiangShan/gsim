@@ -124,8 +124,7 @@ type_ground: Clock              { $$ = newPNode(P_Clock, synlineno()); }
     | Reset                     { $$ = newPNode(P_RESET, synlineno()); $$->setWidth(1); $$->setSign(0);}
     | AsyReset                  { $$ = newPNode(P_ASYRESET, synlineno()); $$->setWidth(1); $$->setSign(0);}
     | IntType width             { $$ = newPNode(P_INT_TYPE, synlineno(), $IntType); $$->setWidth($width); $$->setSign($IntType[0] == 'S'); }
-    | ProbeType '<' IntType '>' { $$ = newPNode(P_INT_TYPE, synlineno(), $IntType); $$->setWidth(-1); $$->setSign($IntType[0] == 'S'); }
-    | ProbeType '<' IntType width '>' { $$ = newPNode(P_INT_TYPE, synlineno(), $IntType); $$->setWidth($width); $$->setSign($IntType[0] == 'S'); }
+    /* Probe<UInt<w>> closes with a single ">>" token, which the general probe rule below cannot reach. */
     | ProbeType '<' IntType '<' INT ">>" { $$ = newPNode(P_INT_TYPE, synlineno(), $IntType); $$->setWidth(p_stoi($INT)); $$->setSign($IntType[0] == 'S'); }
     | anaType width             { TODO(); }
     | FixedType width binary_point  { TODO(); }
@@ -144,6 +143,9 @@ type: type_ground         { $$ = $1; }
     | Const type_ground   { $$ = $type_ground; }
     | type_aggregate      { $$ = $1; }
     | Const type_aggregate { $$ = $type_aggregate; }
+    /* A probe names a signal elsewhere in the hierarchy. A define is resolved as an ordinary
+       connect, so a probe of a type carries exactly that type, aggregates included. */
+    | ProbeType '<' type[probed] '>' { $$ = $probed; }
     ;
 /* primitive operations */
 primop_2expr: E2OP expr[lhs] ',' expr[rhs] ')' { $$ = newPNode(P_2EXPR, synlineno(), $E2OP, {$lhs, $rhs}); }
