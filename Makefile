@@ -290,6 +290,8 @@ ifeq ($(SIMPOINT),1)
 EMU_LDFLAGS += -lz -lzstd
 endif
 
+include mk/thp.mk
+
 $(foreach x, $(EMU_SRCS), $(eval \
 	$(call CXX_TEMPLATE, $(EMU_BUILD_DIR)/$(basename $(notdir $(x))).o, $(x), $(EMU_CFLAGS), EMU_OBJS,)))
 
@@ -298,13 +300,13 @@ $(GEN_CPP_DIR)/gsim_fst_impl.cpp: $(GEN_CPP_DIR)/$(NAME)0.cpp
 
 $(eval $(call LD_TEMPLATE, $(EMU_BIN), $(EMU_OBJS), $(EMU_CFLAGS) $(EMU_LDFLAGS)))
 
-build-emu: $(EMU_BIN)
+build-emu: $(EMU_BIN) $(THP_DEPS)
 
 run-emu-simpoint: $(EMU_BIN)
 	@echo 'Please run "$^ <gcpt> <checkpoint>" manually'
 
-run-emu: $(EMU_BIN)
-	env $(EMU_RUN_ENV) $(TIME) taskset 0x1 $^ $(mainargs)
+run-emu: $(EMU_BIN) $(THP_DEPS)
+	env $(EMU_RUN_ENV) $(TIME) taskset 0x1 $(EMU_BIN) $(mainargs)
 
 clean-emu:
 	-rm -rf $(EMU_BUILD_DIR) $(EMU_BIN)
