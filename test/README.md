@@ -63,3 +63,20 @@
   operands, both top-level and inside `when`/`layerblock`), missing `format`
   fallback, legacy 3-operand FIRRTL `assert` compatibility, and elimination of
   `pred=0` asserts whose enable folds to `0` during instruction generation.
+
+- signed-head.fir: Checks signed `head()` extraction across native (`SInt<16>`),
+  non-native (`SInt<12>`), and wide (`SInt<100>`) inputs for both power-of-two
+  and non-power-of-two result widths, including padded downstream uses, ensuring
+  upper sign-extension bits neither get lost before shifting nor leak into the
+  unsigned result.
+
+- signed-pad-extend.fir: Checks runtime signed `pad()` to non-native and wide
+  widths (`SInt<4>` to `SInt<12>`/`SInt<64>`/`SInt<100>`) fed into downstream
+  signed operations (`lt`, `eq`, `shr`, `div`, `mul`), plus `ENode::compute`
+  signed node widening (`nodePtr->width < ENode->width` triggered by constant
+  pruning + alias replacement) across non-native and cross-32-bit widths.
+
+- signed-sub-mixed-width.fir: Checks mixed-width signed subtraction where
+  constant-pruned `mux` operands leave a narrow (`<= 32`-bit) signed child
+  inside a wider (`64`/`100`-bit) `OP_SUB`, verifying proper sign extension
+  without shift-count overflow UB.

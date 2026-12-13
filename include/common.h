@@ -57,7 +57,7 @@
             (width <= 16 ? "int16_t" : \
             (width <= 32 ? "int32_t" : \
             (width <= 64 ? "int64_t" : format("_BitInt(%d)", ROUNDUP(width, 64))))))
-
+// Convert RTL width to storage/nativeC width
 #define widthBits(width) \
         (width <= 8 ? 8 : \
         (width <= 16 ? 16 : \

@@ -144,6 +144,35 @@ std::string shiftBits(std:: string bits, ShiftDir dir){
   return (dir == ShiftDir::Left? " << " : " >> ") + bits;
 }
 
+/// Sign Extend a valStr, dstWidth will be converted to storage width
+/// Return an signed-extended expression with signed C type.
+///   Notice: In C++ , RTL signed value is stored in nativeC width
+///   with sign extended
+///   e.g. SInt<12>(-1) is 0x0FFF while it stores in uint16_t as 0xFFFF
+std::string signExtend(const std::string& valStr, int valWidth, int dstWidth){
+  int shift = widthBits(dstWidth) - valWidth;
+  Assert(shift >= 0, "invalid signExtend: valWidth=%d dstWidth=%d", valWidth, dstWidth);
+  if(shift == 0){
+    return "(" + Cast(dstWidth, true) + addBracket(valStr) + ")";
+  }else{
+    // Before C++20 l-shift negative value is UB
+    // So first convert it to dstWidth unsigned, l-shift the sign bit
+    // to the MSB. Then, convert to signed and do arith-r-shift
+    // e.g. SInt<4>(-1)(0b1111) to int16_t(-1) (0xFFFF)
+    return format("(%s(%s%s %s) %s)",
+                  Cast(dstWidth, true).c_str(),
+                  Cast(dstWidth, false).c_str(),
+                  addBracket(valStr).c_str(),
+                  shiftBits(shift, ShiftDir::Left).c_str(),
+                  shiftBits(shift, ShiftDir::Right).c_str());
+  }
+}
+
+std::string addBracket(std::string str) {
+  if (str.length() > 0 && str[0] == '(') return str;
+  return "(" + str + ")";
+}
+
 void print_stacktrace() {
   int size = 16;
   void * array[16];
