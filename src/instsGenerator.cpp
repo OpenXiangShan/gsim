@@ -52,11 +52,6 @@ std::string legalCppCons(std::string str) {
   return format("UINT_CONCAT%d(%s)", concatNum, ret.c_str());
 }
 
-static std::string addBracket(std::string str) {
-  if (str.length() > 0 && str[0] == '(') return str;
-  return "(" + str + ")";
-}
-
 static std::string getConsStr(mpz_t& val) {
   std::string str = mpz_get_str(NULL, 16, val);
   return legalCppCons(str);
@@ -119,11 +114,7 @@ static std::string arrayElementValue(Node* node, valInfo* rinfo) {
   if (node->sign && node->width != rinfo->width) {
     // Normalize the retained sign bit to the C++ storage width, both when
     // truncating a signed element and when extending one from unsigned storage.
-    int shift = widthBits(node->width) - MIN(node->width, rinfo->width);
-    return format("(%s(%s(%s)%s)%s)",
-                  Cast(node->width, true).c_str(), Cast(node->width, false).c_str(),
-                  rinfo->valStr.c_str(), shiftBits(shift, ShiftDir::Left).c_str(),
-                  shiftBits(shift, ShiftDir::Right).c_str());
+    return signExtend(rinfo->valStr,  MIN(node->width, rinfo->width),node->width);
   }
   if (node->width < rinfo->width) {
     return format("(%s & %s)", rinfo->valStr.c_str(), bitMask(node->width).c_str());
@@ -469,17 +460,15 @@ valInfo* ENode::instsAdd(Node* node, std::string lvalue, bool isRoot) {
     if (signedOp) { // signed extension
       int width = MAX(resWidth, MAX(ChildInfo(0, width), ChildInfo(1, width)));
 
-      int lshiftBits = widthBits(width) - ChildInfo(0, width);
-      if (lshiftBits == 0 || ChildInfo(0, status) == VAL_CONSTANT)
+      if(ChildInfo(0, status) == VAL_CONSTANT)
         lstr = format("%s%s%s", Cast(width, false).c_str(), Cast(ChildInfo(0, width), true).c_str(), lstr.c_str());
       else
-        lstr = format("%s(%s(%s%s << %d) >> %d)", Cast(width, false).c_str(), Cast(width, true).c_str(), Cast(width, false).c_str(), lstr.c_str(), lshiftBits, lshiftBits);
+        lstr = Cast(width, false) + signExtend(lstr, ChildInfo(0, width), width);
 
-      int rshiftBits = widthBits(width) - ChildInfo(1, width);
-      if(rshiftBits == 0 || ChildInfo(1, status) == VAL_CONSTANT)
+      if(ChildInfo(1, status) == VAL_CONSTANT)
         rstr = format("%s%s%s", Cast(width, false).c_str(), Cast(ChildInfo(1, width), true).c_str(), rstr.c_str());
       else
-        rstr = format("(%s(%s(%s%s << %d) >> %d))", Cast(width, false).c_str(), Cast(width, true).c_str(), Cast(width, false).c_str(), rstr.c_str(), rshiftBits, rshiftBits);
+        rstr = Cast(width, false) + signExtend(rstr, ChildInfo(1, width), width);
     }
 
     ret->opNum = ChildInfo(0, opNum) + ChildInfo(1, opNum) + 1;
@@ -508,27 +497,21 @@ valInfo* ENode::instsSub(Node* node, std::string lvalue, bool isRoot) {
     std::string rstr = ChildInfo(1, valStr);
     if (sign) {
       int width = MAX(ChildInfo(0, width), ChildInfo(1, width));
-      int lshiftBits = widthBits(width) - ChildInfo(0, width);
-      if (lshiftBits == 0 || ChildInfo(0, status) == VAL_CONSTANT)
+      if (ChildInfo(0, status) == VAL_CONSTANT)
         lstr = format("%s%s", Cast(ChildInfo(0, width), sign).c_str(), lstr.c_str());
       else
-        lstr = format("(%s(%s%s << %d) >> %d)", Cast(width, true).c_str(), Cast(ChildInfo(0, width), false).c_str(), lstr.c_str(), lshiftBits, lshiftBits);
-      int rshiftBits = widthBits(width) - ChildInfo(1, width);
-      if (rshiftBits == 0 || ChildInfo(1, status) == VAL_CONSTANT)
+        lstr = signExtend(lstr, ChildInfo(0, width), width);
+      if (ChildInfo(1, status) == VAL_CONSTANT)
         rstr = format("%s%s", Cast(ChildInfo(1, width), sign).c_str(), rstr.c_str());
       else
-        rstr = format("(%s(%s%s << %d) >> %d)", Cast(width, true).c_str(), Cast(ChildInfo(1, width), false).c_str(), rstr.c_str(), rshiftBits, rshiftBits);
+        rstr = signExtend(rstr, ChildInfo(1, width), width);
     }
     if (sign) {
       // FIRRTL subtraction wraps after narrowing; signed C++ overflow does not.
       int arithmeticWidth = MAX(width, MAX(ChildInfo(0, width), ChildInfo(1, width)));
       std::string cast = Cast(arithmeticWidth, false);
       std::string difference = "(" + cast + "(" + lstr + ") - " + cast + "(" + rstr + "))";
-      int shift = widthBits(width) - width;
-      ret->valStr = format("(%s(%s(%s)%s)%s)",
-                          Cast(width, true).c_str(), Cast(width, false).c_str(),
-                          difference.c_str(), shiftBits(shift, ShiftDir::Left).c_str(),
-                          shiftBits(shift, ShiftDir::Right).c_str());
+      ret->valStr = signExtend(difference, width, width);
     } else {
       ret->valStr = "(" + upperCast(width, ChildInfo(0, width), false) + lstr + " - " + rstr + ")";
     }
@@ -957,16 +940,7 @@ valInfo* ENode::instsAsSInt(Node* node, std::string lvalue, bool isRoot) {
   } else {
     if (Child(0, sign)) ret->valStr = format("%s%s%s", Cast(width, true).c_str(), Cast(ChildInfo(0, width), true).c_str(), ChildInfo(0, valStr).c_str());
     else {
-      int shift = widthBits(width) - ChildInfo(0, width);
-      if (shift == 0)
-        ret->valStr = format("(%s%s)", Cast(width, true).c_str(), ChildInfo(0, valStr).c_str(), shift, shift);
-      else
-        ret->valStr = format("(%s(%s%s %s) %s)",
-                             Cast(width, true).c_str(),
-                             Cast(width, false).c_str(),
-                             ChildInfo(0, valStr).c_str(),
-                             shiftBits(shift, ShiftDir::Left).c_str(),
-                             shiftBits(shift, ShiftDir::Right).c_str());
+      ret->valStr = signExtend(ChildInfo(0, valStr), ChildInfo(0,width), width);
     }
     ret->opNum = ChildInfo(0, opNum) + 1;
   }
@@ -1134,10 +1108,7 @@ valInfo* ENode::instsPad(Node* node, std::string lvalue, bool isRoot) {
     ret->setConsStr();
   } else {
     if (width > BASIC_WIDTH) TODO();
-    int shift = widthBits(width) - ChildInfo(0, width);
-    std::string lshiftVal = "(" + Cast(width, true) + ChildInfo(0, valStr) + shiftBits(shift, ShiftDir::Left) + ")";
-    std::string signExtended = "(" + lshiftVal + shiftBits(shift, ShiftDir::Right) + ")";
-    ret->valStr = "(" + signExtended + " & " + bitMask(width) + ")";
+    ret->valStr = signExtend(ChildInfo(0, valStr), ChildInfo(0, width), width);
     ret->opNum = ChildInfo(0, opNum) + 1;
   }
   return ret;
@@ -1180,7 +1151,7 @@ valInfo* ENode::instsShr(Node* node, std::string lvalue, bool isRoot) {
 }
 /*
   trancate the n least significant bits
-  different from tail operantion defined in firrtl spec (changed in inferWidth)
+  different from tail operantion defined in firrtl spec (see updateHeadTail)
 */
 valInfo* ENode::instsHead(Node* node, std::string lvalue, bool isRoot) {
   valInfo* ret = computeInfo;
@@ -1195,7 +1166,11 @@ valInfo* ENode::instsHead(Node* node, std::string lvalue, bool isRoot) {
     ret->setConsStr();
   } else {
     if (Child(0, sign)) {
-      ret->valStr = "(" + Cast(width, sign) + ChildInfo(0, valStr) + shiftBits(n, ShiftDir::Right) + ")";
+      std::string shifted = "(" + Cast(ChildInfo(0, width), false) + addBracket(ChildInfo(0, valStr)) + shiftBits(n, ShiftDir::Right) + ")";
+      ret->valStr = format("(%s%s & %s)",
+                          Cast(width, sign).c_str(),
+                          shifted.c_str(),
+                        bitMask(width).c_str());
     }  else {
       ret->valStr = "(" + ChildInfo(0, valStr) + shiftBits(n, ShiftDir::Right) + ")";
     }
@@ -1206,7 +1181,7 @@ valInfo* ENode::instsHead(Node* node, std::string lvalue, bool isRoot) {
 
 /*
   remain the n least significant bits
-  different from tail operantion defined in firrtl spec (changed in inferWidth)
+  different from tail operantion defined in firrtl spec (see updateHeadTail)
 */
 valInfo* ENode::instsTail(Node* node, std::string lvalue, bool isRoot) {
   valInfo* ret = computeInfo;
@@ -1621,13 +1596,18 @@ valInfo* ENode::compute(Node* n, std::string lvalue, bool isRoot, bool isLvalue)
           computeInfo->valStr += childENode->computeInfo->valStr;
       }
     }
+    // Convert RTL width to storage width and generate valStr
 
+    // This is an array, ignore for now
     if (getChildNum() < nodePtr->dimension.size()) {
       // Keep the actual source element width until arrayCopy emits each
       // conversion. Changing only the metadata silently drops narrowing and
       // can incorrectly make a width-changing array copy eligible for memcpy.
-    } else if (!IS_INVALID_LVALUE(lvalue) && computeInfo->width <= BASIC_WIDTH) {
-      if (computeInfo->width > width) {
+    }
+    else if (!IS_INVALID_LVALUE(lvalue) && computeInfo->width <= BASIC_WIDTH) {
+      // nodePtr might have a different width from this ENode (such as alias)
+      // In such case, we should try to extend/truncate it (unless it is lvalue)
+      if (computeInfo->width > width) { // The Node is wider than ENode, truncate
         if (computeInfo->status == VAL_CONSTANT) {
           computeInfo->width = width;
           computeInfo->updateConsVal();
@@ -1638,36 +1618,20 @@ valInfo* ENode::compute(Node* n, std::string lvalue, bool isRoot, bool isLvalue)
         }
       }
       if (computeInfo->status == VAL_CONSTANT) ;
-      else if (sign && computeInfo->width < width && computeInfo->status == VAL_VALID) { // sign extend
+      // Now Node is equal-or-narrower than ENode; for unsigned value, compiler will take care of the rest
+      // For signed value, custom extend should be applied
+      // A. The node is narrower than ENode::width, we need to sign-extend it
+      else if (sign && computeInfo->width < width && computeInfo->status == VAL_VALID) {
         if (width > BASIC_WIDTH) TODO();
-        int extendedWidth = widthBits(width);
-        int shift = extendedWidth - computeInfo->width;
-        if (extendedWidth != width)
-          computeInfo->valStr = format("((%s(%s%s %s) %s) & %s)",
-                                          Cast(width, true).c_str(),
-                                          Cast(computeInfo->width, false).c_str(),
-                                          computeInfo->valStr.c_str(),
-                                          shiftBits(shift, ShiftDir::Left).c_str(),
-                                          shiftBits(shift, ShiftDir::Right).c_str(), bitMask(width).c_str());
-        else
-          computeInfo->valStr = format("(%s(%s%s %s) %s)",
-                                       Cast(width, true).c_str(),
-                                       Cast(computeInfo->width, false).c_str(),
-                                       computeInfo->valStr.c_str(),
-                                       shiftBits(shift, ShiftDir::Left).c_str(),
-                                       shiftBits(shift, ShiftDir::Right).c_str());
+        computeInfo->valStr = signExtend(computeInfo->valStr, computeInfo->width, width);
         computeInfo->opNum = 1;
         computeInfo->width = width;
-      } else if (sign && nodePtr->nodeIsRoot && computeInfo->width < (int)widthBits(width)) {
-        int shift = widthBits(width) - computeInfo->width;
-        computeInfo->valStr = format("(%s(%s%s %s) %s)",
-                                    Cast(width, true).c_str(),
-                                    Cast(computeInfo->width, false).c_str(),
-                                    computeInfo->valStr.c_str(),
-                                    shiftBits(shift, ShiftDir::Left).c_str(),
-                                    shiftBits(shift, ShiftDir::Right).c_str());
-      } else if (sign) {
-        computeInfo->valStr = format("(%s%s)", Cast(width, true).c_str(), computeInfo->valStr.c_str());
+      } // B. node is same width as ENode::width, but narrower than storage width
+      else if (sign && nodePtr->nodeIsRoot && computeInfo->width < (int)widthBits(width)) {
+        computeInfo->valStr = signExtend(computeInfo->valStr, computeInfo->width, width);
+      } // C. not a root or width already equals storage width
+      else if (sign) {
+        computeInfo->valStr = format("(%s%s)", Cast(width, true).c_str(), addBracket(computeInfo->valStr).c_str());
       }
     } else if (!IS_INVALID_LVALUE(lvalue)) { // info->width > BASIC_WIDTH
       if (computeInfo->width > width) {

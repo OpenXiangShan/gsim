@@ -22,6 +22,8 @@ std::string format(const char *fmt, ...);
 std::string bitMask(int width);
 std::string shiftBits(unsigned int bits, ShiftDir dir);
 std::string shiftBits(std::string bits, ShiftDir dir);
+std::string addBracket(std::string str);
+std::string signExtend(const std::string& valStr, int valWidth, int dstWidth);
 void print_stacktrace();
 
 static inline struct timeval getTime() {
