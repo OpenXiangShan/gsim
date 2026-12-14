@@ -811,7 +811,20 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
         super->insts.front().infoType == SUPER_INFO_IF &&
         super->insts.front().inst == resetGuard &&
         super->insts.back().infoType == SUPER_INFO_DEDENT) {
-      chunksRunUnderReset = true;
+      // The first guard must enclose the entire stream, with no outer ELSE.
+      // Sibling reset guards can also start with IF and end with DEDENT.
+      int depth = 0;
+      for (size_t i = 0; i < super->insts.size(); i ++) {
+        SuperInfo type = super->insts[i].infoType;
+        if (type == SUPER_INFO_IF) depth ++;
+        else if (type == SUPER_INFO_ELSE && depth == 1) break;
+        else if (type == SUPER_INFO_DEDENT && -- depth == 0) {
+          chunksRunUnderReset = i + 1 == super->insts.size();
+          break;
+        }
+      }
+    }
+    if (chunksRunUnderReset) {
       chunkSource.assign(super->insts.begin() + 1, super->insts.end() - 1);
     } else {
       chunkSource = super->insts;
