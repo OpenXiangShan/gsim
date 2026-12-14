@@ -40,15 +40,31 @@ jobs:
       - name: Build gsim & verify
         run: |
           # Build
-          make -j"$(nproc)" STATIC=1 build-gsim
+          make -j"$(nproc)" STATIC=1 GSIM_INCLUDE_DIR=. build-gsim
           # Rename to include compiler / arch info
-          GSIM_BIN=./build/gsim/gsim-clang${{ matrix.llvm-version }}-${{ runner.arch }}
-          mv ./build/gsim/gsim $GSIM_BIN
-          echo "GSIM_BIN=$GSIM_BIN" > $GITHUB_ENV
+          GSIM_BIN="$GITHUB_WORKSPACE/build/gsim/gsim-clang${{ matrix.llvm-version }}-${{ runner.arch }}"
+          mv ./build/gsim/gsim "$GSIM_BIN"
+          echo "GSIM_BIN=$GSIM_BIN" >> "$GITHUB_ENV"
           # Verify fully static binary: ldd prints "not a dynamic executable" for static binaries
           ldd $GSIM_BIN 2>&1 | tee /dev/stderr | grep -q "not a dynamic executable"
           # Verify gsim runs and prints help message
           $GSIM_BIN -h >/dev/null
+          mkdir -p "$RUNNER_TEMP/gsim-fst-release" "$RUNNER_TEMP/gsim-fst-custom"
+          cp "$GSIM_BIN" "$RUNNER_TEMP/gsim-fst-release/gsim"
+          cp include/gsimFst.h "$RUNNER_TEMP/gsim-fst-release/gsimFst.h"
+          (
+            cd "$RUNNER_TEMP/gsim-fst-release"
+            mkdir -p model
+            ./gsim --trace-fst --dir=model "$GITHUB_WORKSPACE/test/fst-release-header.fir"
+            cmp gsimFst.h model/gsimFst.h
+          )
+          (
+            cd "$RUNNER_TEMP/gsim-fst-custom"
+            mkdir -p model
+            "$GSIM_BIN" --trace-fst --trace-fst-header="$RUNNER_TEMP/gsim-fst-release/gsimFst.h" \
+              --dir=model "$GITHUB_WORKSPACE/test/fst-release-header.fir"
+            cmp "$RUNNER_TEMP/gsim-fst-release/gsimFst.h" model/gsimFst.h
+          )
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -65,11 +81,18 @@ jobs:
       group: release-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download built artifact
         uses: actions/download-artifact@v8
         with:
           pattern: gsim-*
           merge-multiple: true
+
+      - name: Add FST support header to release assets
+        run: cp include/gsimFst.h gsimFst.h
 
       - name: Set release info
         id: release_info

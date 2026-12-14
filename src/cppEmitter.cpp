@@ -72,7 +72,10 @@ static void copySupportFile(const std::string& src, const std::string& dst) {
 
 static void emitWaveformSupportFiles() {
   const std::string supportDir = globalConfig.OutputDir;
-  copySupportFile(std::string(GSIM_INCLUDE_DIR) + "/gsimFst.h", supportDir + "/gsimFst.h");
+  const std::string fstHeaderPath = globalConfig.TraceFstHeader.empty()
+      ? std::string(GSIM_INCLUDE_DIR) + "/gsimFst.h"
+      : globalConfig.TraceFstHeader;
+  copySupportFile(fstHeaderPath, supportDir + "/gsimFst.h");
 
   std::ofstream impl(supportDir + "/gsim_fst_impl.cpp", std::ios::binary);
   assert(impl.is_open());

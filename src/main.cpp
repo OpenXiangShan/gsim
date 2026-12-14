@@ -149,6 +149,7 @@ static void printUsage(const char* ProgName) {
             << "      --dump-assign-tree           Include assignTree structure in JSON dump (can be large).\n"
             << "      --dump-const-status          Dump per-node constant-analysis status before removing constants.\n"
             << "      --trace-fst                  Enable FST waveform support in generated C++ (defines FST_WAVE).\n"
+            << "      --trace-fst-header=[file]    Path to the FST header copied into generated C++ output.\n"
 	    << "      --trace-fst-max-elems=[num]  Max array elements to emit FST handles (0 for unlimited, default: 1048576).\n"
 	    << "      --trace-fst-max-width=[num]  Max total array width in bits to emit FST handles (0 for unlimited, default: 16777216).\n"
             << "      --trace-fst-no-next=[0|1]    Filter next-state signals (xxx$NEXT); default 1 = filter out.\n"
@@ -183,6 +184,7 @@ static char* parseCommandLine(int argc, char** argv) {
     OPT_DUMP_ASSIGN_TREE,
     OPT_DUMP_CONST_STATUS,
     OPT_TRACE_FST,
+    OPT_TRACE_FST_HEADER,
     OPT_TRACE_FST_MAX_ELEMS,
     OPT_TRACE_FST_MAX_WIDTH,
     OPT_TRACE_FST_NO_NEXT,
@@ -208,6 +210,7 @@ static char* parseCommandLine(int argc, char** argv) {
       {"dump-assign-tree", no_argument, nullptr, 0},
       {"dump-const-status", no_argument, nullptr, 0},
       {"trace-fst", no_argument, nullptr, 0},
+      {"trace-fst-header", required_argument, nullptr, 0},
       {"trace-fst-max-elems", required_argument, nullptr, 0},
       {"trace-fst-max-width", required_argument, nullptr, 0},
       {"trace-fst-no-next", required_argument, nullptr, 0},
@@ -291,6 +294,9 @@ static char* parseCommandLine(int argc, char** argv) {
                   break;
                 case OPT_TRACE_FST:
                   globalConfig.TraceFst = true;
+                  break;
+                case OPT_TRACE_FST_HEADER:
+                  globalConfig.TraceFstHeader = optarg;
                   break;
                 case OPT_TRACE_FST_MAX_ELEMS: {
                   unsigned long long val = strtoull(optarg, nullptr, 0);

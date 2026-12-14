@@ -15,6 +15,7 @@ struct Config {
   size_t FstMaxArrayElems;
   size_t FstMaxArrayWidth;
   bool TraceFstNoNext;
+  std::string TraceFstHeader;
   bool ParseOnly;
   std::string OutputDir;
   int SuperNodeMaxSize;
