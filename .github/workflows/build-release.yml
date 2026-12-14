@@ -49,6 +49,14 @@ jobs:
           ldd $GSIM_BIN 2>&1 | tee /dev/stderr | grep -q "not a dynamic executable"
           # Verify gsim runs and prints help message
           $GSIM_BIN -h >/dev/null
+          # Verify standalone --trace-fst emits embedded support files without include/gsimFst.h on disk
+          tmpdir="$(mktemp -d)"
+          mv include/gsimFst.h "$tmpdir/gsimFst.h.orig"
+          $GSIM_BIN --trace-fst --dir "$tmpdir/out" test/fst-custom-timestamp.fir >/dev/null
+          cmp -s "$tmpdir/gsimFst.h.orig" "$tmpdir/out/gsimFst.h"
+          test -s "$tmpdir/out/gsim_fst_impl.cpp"
+          mv "$tmpdir/gsimFst.h.orig" include/gsimFst.h
+          rm -rf "$tmpdir"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
