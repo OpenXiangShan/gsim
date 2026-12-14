@@ -9,7 +9,9 @@
 #include "graph.h"
 #include "os.h"
 
+#include <filesystem>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <getopt.h>
 #include <sched.h>
@@ -365,6 +367,15 @@ int main(int argc, char** argv) {
   graph* g = NULL;
   static int dumpIdx = 0;
   const char *InputFileName = parseCommandLine(argc, argv);
+
+  if (!globalConfig.ParseOnly) {
+    std::error_code ec;
+    std::filesystem::create_directories(globalConfig.OutputDir, ec);
+    Assert(!ec,
+           "Failed to prepare output directory '%s': %s",
+           globalConfig.OutputDir.c_str(),
+           ec.message().c_str());
+  }
 
   size_t size = 0;
   const char *strbuf = nullptr;
