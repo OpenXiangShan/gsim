@@ -52,34 +52,42 @@ static size_t fstWaveChunkCount() {
   return (fstWaveNodes.size() + FST_NODES_PER_FUNC - 1) / FST_NODES_PER_FUNC;
 }
 
-#ifndef GSIM_INCLUDE_DIR
-#define GSIM_INCLUDE_DIR "."
-#endif
-
 extern int maxConcatNum;
 bool nameExist(std::string str);
 static int resetFuncNum = 0;
 
-static void copySupportFile(const std::string& src, const std::string& dst) {
-  std::ifstream in(src, std::ios::binary);
-  assert(in.is_open());
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunknown-warning-option"
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#pragma clang diagnostic ignored "-Wc++26-extensions"
+static constexpr unsigned char kEmbeddedGsimFstHeader[] = {
+#embed "gsimFst.h"
+};
+#pragma clang diagnostic pop
+static_assert(sizeof(kEmbeddedGsimFstHeader) > 0, "Embedded gsimFst.h must not be empty");
+
+static constexpr char kGsimFstImplSource[] = {
+      "#define GSIM_FST_IMPL 1\n"
+      "#include \"gsimFst.h\"\n"
+};
+
+static void writeSupportFile(const std::string& dst, const char* data, size_t size) {
   std::ofstream out(dst, std::ios::binary);
-  assert(out.is_open());
-  out << in.rdbuf();
+  Assert(out.is_open(), "Failed to open waveform support file for writing: %s", dst.c_str());
+  out.write(data, static_cast<std::streamsize>(size));
   out.flush();
-  assert(out.good());
+  Assert(out.good(), "Failed to write waveform support file: %s", dst.c_str());
 }
 
 static void emitWaveformSupportFiles() {
   const std::string supportDir = globalConfig.OutputDir;
-  copySupportFile(std::string(GSIM_INCLUDE_DIR) + "/gsimFst.h", supportDir + "/gsimFst.h");
+  writeSupportFile(supportDir + "/gsimFst.h",
+                   reinterpret_cast<const char*>(kEmbeddedGsimFstHeader),
+                   sizeof(kEmbeddedGsimFstHeader));
 
-  std::ofstream impl(supportDir + "/gsim_fst_impl.cpp", std::ios::binary);
-  assert(impl.is_open());
-  impl << "#define GSIM_FST_IMPL 1\n"
-       << "#include \"gsimFst.h\"\n";
-  impl.flush();
-  assert(impl.good());
+  writeSupportFile(supportDir + "/gsim_fst_impl.cpp",
+                   kGsimFstImplSource,
+                   sizeof(kGsimFstImplSource) - 1);
 }
 
 static bool isAlwaysActive(int cppId) {
