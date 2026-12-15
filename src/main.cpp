@@ -9,10 +9,11 @@
 #include "graph.h"
 #include "os.h"
 
+#include <filesystem>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <getopt.h>
-#include <filesystem>
 #include <sched.h>
 #include <cstdlib>
 #include <sys/mman.h>
@@ -383,12 +384,14 @@ int main(int argc, char** argv) {
   static int dumpIdx = 0;
   const char *InputFileName = parseCommandLine(argc, argv);
 
-  std::error_code outputDirError;
-  std::filesystem::create_directories(globalConfig.OutputDir, outputDirError);
-  if (outputDirError) {
-    fprintf(stderr, "Error: cannot create output directory '%s': %s\n",
-            globalConfig.OutputDir.c_str(), outputDirError.message().c_str());
-    return EXIT_FAILURE;
+  if (!globalConfig.ParseOnly) {
+    std::error_code outputDirError;
+    std::filesystem::create_directories(globalConfig.OutputDir, outputDirError);
+    if (outputDirError) {
+      fprintf(stderr, "Error: cannot create output directory '%s': %s\n",
+              globalConfig.OutputDir.c_str(), outputDirError.message().c_str());
+      return EXIT_FAILURE;
+    }
   }
 
   size_t size = 0;
