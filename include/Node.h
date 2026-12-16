@@ -24,9 +24,11 @@ enum NodeType{
   NODE_INFER,
   NODE_OTHERS,
   NODE_REG_RESET,
-  NODE_EXT_IN,
-  NODE_EXT_OUT,
-  NODE_EXT,
+  NODE_EXT_IN,  // The input of an external module
+  NODE_EXT_OUT, // The output of an external module, shares SN with their NODE_EXT_OUT
+  NODE_EXT, // The external function call itself
+            // {NODE_EXT_IN} -> NODE_EXT -> {NODE_EXT_OUT}
+            // It's member holds all of the IO, except clock
 };
 
 enum NodeStatus{
@@ -52,7 +54,7 @@ public:
   bool sign;
   bool clock = false;
   ResetType reset = UNCERTAIN;
-  std::vector<int> dimension;
+  std::vector<int> dimension; // For AG_ARRAY only, later is outer. e.g. UInt<8>[5][3] is {3,5}
   std::vector<std::pair<Node*, bool>> aggrMember; // all members, if not empty, all other infos above are invalid
   std::vector<AggrParentNode*> aggrParent; // the later the outer
 
@@ -318,7 +320,7 @@ class Node {
 
 enum SuperType {
   SUPER_VALID,
-  SUPER_EXTMOD,
+  SUPER_EXTMOD, // Member[0] is NODE_EXT, Member[1...] are NODE_EXT_OUT
   SUPER_ASYNC_RESET,
   SUPER_UINT_RESET,
   SUPER_UPDATE_REG,

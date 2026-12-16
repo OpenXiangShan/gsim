@@ -31,11 +31,20 @@ enum PNodeType{
   //  child0: P_PORTS, port node of this module
   //  child1: P_STATEMENTS
   P_MOD,
+  // An external, implemented DIP-C alike
+  // function call
+  // name: Name
+  // child0: P_PORTS,
+  // child1: P_PARAMS
+  // extraInfo: String, will become function name
   P_EXTMOD,
   P_INTMOD,
   // Ports of a module
   //  child: P_INPUTs and P_OUTPUTs
   P_PORTS,
+  // Input or Output port for Module/ExtModule
+  // name: Name
+  // child0: type
   P_INPUT,
   P_OUTPUT,
   // Define a wire
@@ -99,12 +108,15 @@ enum PNodeType{
   P_FIELD,
   // Like P_FIELD but flipped
   P_FLIP_FIELD,
-  // Aggregate array
+  // An array
   //  child: type
   //  extraInfo: string, size of the array
+  //  e.g: UInt<8>[3][2] is an
+  //  2-len AG_ARRAY that includes
+  //  3-len INT_TYPE with width = 8
   P_AG_ARRAY,
-  // Aggregate type
-  //  child: P_FIELDs and P_FLIP_FIELDs
+  // A aggregate/bundle
+  //  child: mutiple P_FIELD and P_FLIP_FIELD
   P_AG_FIELDS,
   // Clock signal, it's TypeInfo will be `clock = true`, `reset = UINTREST`
   P_Clock,
@@ -112,6 +124,9 @@ enum PNodeType{
   P_ASYRESET,
   // Sync-reset signal
   P_RESET,
+  // SInt or UInt
+  //  width: when unknown, -1
+  //  sign:  when signed, true
   P_INT_TYPE,
   P_PROBE,
   P_EXPR_INT_NOINIT,
