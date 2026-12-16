@@ -153,20 +153,20 @@ Node* Node::dup(NodeType _type, std::string _name) {
 AggrParentNode::AggrParentNode(std::string _name, TypeInfo* info) {
   name = _name;
   if (info) {
-    member.insert(member.end(), info->aggrMember.begin(), info->aggrMember.end());
+    member.insert(member.end(), info->members.begin(), info->members.end());
     parent.insert(parent.end(), info->aggrParent.begin(), info->aggrParent.end());
   }
   // parent.insert(parent.end(), info->aggrParent.begin(), info->aggrParent.end());
 }
 
 void TypeInfo::mergeInto(TypeInfo* info) {
-  aggrMember.insert(aggrMember.end(), info->aggrMember.begin(), info->aggrMember.end());
+  members.insert(members.end(), info->members.begin(), info->members.end());
   aggrParent.insert(aggrParent.end(), info->aggrParent.begin(), info->aggrParent.end());
 }
 
 void TypeInfo::addDim(int num) {
   if (isAggr()) {
-    for (auto entry : aggrMember) entry.first->dimension.insert(entry.first->dimension.begin(), num);
+    for (auto entry : members) entry.first->dimension.insert(entry.first->dimension.begin(), num);
     dimension.insert(dimension.begin(), num);
   } else {
     dimension.insert(dimension.begin(), num);
@@ -178,7 +178,7 @@ void TypeInfo::newParent(std::string name) {
 }
 
 void TypeInfo::flip() {
-  for (size_t i = 0; i < aggrMember.size(); i ++) aggrMember[i].second = !aggrMember[i].second;
+  for (size_t i = 0; i < members.size(); i ++) members[i].second = !members[i].second;
 }
 
 void Node::addUpdateTree() {
