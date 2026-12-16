@@ -34,7 +34,10 @@ void fillEmptyWhen(ExpTree* newTree, ENode* oldNode);
 
 /* map between module name and module pnode*/
 static std::map<std::string, PNode*> moduleMap;
-/* prefix trace. module1, module1$module2 module1$a_b_c...*/
+/* prefix trace for flattening.
+  e.g. module1, module1$module2, module1$bundle1$$member3...
+  push a separator+name every we get into a module of a
+  field of a bundle */
 static std::stack<std::string> prefixTrace;
 static std::map<std::string, Node*> allSignals;
 static std::map<std::string, AggrParentNode*> allAggr; // CHECK: any other aggr nodes ?
@@ -161,9 +164,9 @@ TypeInfo* visitField(graph* g, PNode* field, NodeType parentType) {
 }
 
 /*
-fields:                 { $$ = new PList(); }
-    | fields ',' field  { $$ = $1; $$->append($3); }
-    | field             { $$ = new PList($1); }
+fields:                      { $$ = newPList(); }
+    | fields[list] ',' field { $$ = $list; $$->append($field); }
+    | field                  { $$ = newPList($1); }
 */
 TypeInfo* visitFields(graph* g, PNode* fields, NodeType parentType) {
   TypeInfo* info = new TypeInfo();
