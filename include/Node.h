@@ -54,11 +54,14 @@ public:
   bool sign;
   bool clock = false;
   ResetType reset = UNCERTAIN;
-  std::vector<int> dimension; // For AG_ARRAY only, later is outer. e.g. UInt<8>[5][3] is {3,5}
-  std::vector<std::pair<Node*, bool>> aggrMember; // all members, if not empty, all other infos above are invalid
-  std::vector<AggrParentNode*> aggrParent; // the later the outer
+  /// For AG_ARRAY only, later is outer. e.g. UInt<8>[5][3] is {3,5}
+  std::vector<int> dimension;
+  /// All member (or members for P_AG_FIELDS) and their flipness
+  std::vector<std::pair<Node*, bool>> members; //all other infos above are invalid if not empty.
+  /// For P_AG_FIELDS only, tree of bundle. The later the outer
+  std::vector<AggrParentNode*> aggrParent;
 
-  void add(Node* node, bool isFlip) { aggrMember.push_back(std::make_pair(node, isFlip)); }
+  void add(Node* node, bool isFlip) { members.push_back(std::make_pair(node, isFlip)); }
   void set_width(int _width) { width = _width; }
   void set_sign(bool _sign) { sign = _sign; }
   void set_clock(bool is_clock) { clock = is_clock; }
@@ -66,6 +69,8 @@ public:
   void set_reset(ResetType type) { reset = type; }
   ResetType getReset() { return reset; }
   void mergeInto(TypeInfo* info);
+  /// ONLY AG_FIELDS is considered as Aggr.
+  /// For Aggr, node is already constructed
   bool isAggr() { return aggrParent.size() != 0; }
   void addDim(int num);
   void newParent(std::string name);
@@ -73,11 +78,15 @@ public:
 };
 
 /*
-e.g. {{a, b}x, {c}y }z;
+  e.g. {{a, b}x, {c}y }z;
   z.parent = {z_x, z_y} z.member = {z_x_a, z_x_b, z_y_c};
   x.parent = {}, x.member = {z_x_a, z_x_b}
+  virtual node for P_AG_FIELDS(bundle) . Used for aggregate connect(whole connection of bundle)
+  e.g. connect e.io, someBundle, connect a.subBundle, b.subBundle, node tmp = a.subBundle
+  Since bundle doesn't exist as Node in allSignals, visitReference use allAggr to get all
+  the Node contains inside a bundle
 */
-class AggrParentNode {  // virtual type_aggregate node, used for aggregate connect
+class AggrParentNode {
   public:
   std::string name;
   std::vector<std::pair<Node*, bool>> member;  // leaf member

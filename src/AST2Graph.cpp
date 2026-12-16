@@ -267,7 +267,7 @@ void visitTopPorts(graph* g, PNode* ports) {
   for (int i = 0; i < ports->getChildNum(); i ++) {
     PNode* port = ports->getChild(i);
     TypeInfo* info = visitPort(g, port, P_CIRCUIT);
-    for (auto entry : info->aggrMember) {
+    for (auto entry : info->members) {
       Node* node = entry.first;
       addSignal(node->name, node);
       if (node->type == NODE_INP) g->input.push_back(node);
@@ -510,7 +510,7 @@ void visitModule(graph* g, PNode* module) {
   for (int i = 0; i < ports->getChildNum(); i ++) {
     TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_MOD);
 
-    for (auto entry : portInfo->aggrMember) {
+    for (auto entry : portInfo->members) {
       Node* node = entry.first;
       addSignal(node->name, node);
     }
@@ -561,7 +561,10 @@ void visitExtModule(graph* g, PNode* module) {
     PNode* ports = module->getChild(0);
     for (int i = 0; i < ports->getChildNum(); i ++) {
       TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_EXTMOD);
-      for (auto entry : portInfo->aggrMember) {
+      for (auto entry : portInfo->members) {
+        // If only one clock is provided, it should not be constant 0, otherwise
+        // this extmodule will be optimised out.
+        // If mutiple clock are provided, later ones will be discarded
         if (entry.first->isClock) {
           if (!extNode->clock) extNode->clock = entry.first;
           else entry.first->type = NODE_OTHERS;
@@ -608,7 +611,7 @@ void visitWireDef(graph* g, PNode* wire) {
 
   TypeInfo* info = visitType(g, wire->getChild(0), NODE_OTHERS);
 
-  for (auto entry : info->aggrMember) {
+  for (auto entry : info->members) {
     addSignal(entry.first->name, entry.first);
   }
   for (AggrParentNode* aggr : info->aggrParent) addAggr(aggr->name, aggr);
@@ -641,7 +644,7 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
     info->add(src, false);
   }
   // add reg_src and red_dst to all signals
-  for (auto entry : info->aggrMember) {
+  for (auto entry : info->members) {
     Node* src = entry.first;
     g->addReg(src);
     Node* dst = src->dup();
@@ -671,8 +674,8 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
   ASTExpTree* resetVal = visitExpr(g, reg->getChild(3));
   Assert(!resetCond->isAggr(), "reg %s: reset cond can never be aggregate\n", reg->name);
   // all aggregate nodes share the same resetCond ExpRoot
-  for (size_t i = 0; i < info->aggrMember.size(); i ++) {
-    Node* src = info->aggrMember[i].first;
+  for (size_t i = 0; i < info->members.size(); i ++) {
+    Node* src = info->members[i].first;
     src->resetCond = new ExpTree(resetCond->getExpRoot(), src);
     if (info->isAggr())
       src->resetVal = new ExpTree(resetVal->getAggr(i), src);
@@ -799,7 +802,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
 
   if (type->isAggr()) {
     memoryMap[topPrefix()] = std::make_pair(std::vector<Node*>(), std::vector<AggrParentNode*>());
-    for (auto& entry : type->aggrMember) {
+    for (auto& entry : type->members) {
       entry.first->dimension.erase(entry.first->dimension.begin());
       auto* node = entry.first;
       node->type = NODE_MEMORY;
