@@ -581,8 +581,14 @@ void visitExtModule(graph* g, PNode* module) {
       PNode* param = params->getChild(i);
       extNode->params.push_back(std::make_pair(param->type == P_PARAM_INT, param->getExtra(0)));
     }
-    /* construct valTree for every output and NODE_EXT */
-    /* in -> ext */
+    /* construct valTree for every output and NODE_EXT, for graph/dataflow analysis only
+       OP_EXT_FUNC has some exemptions during later pass*/
+    /* in -> ext
+    <ExpTree>: lval = root
+               |       └ [OP_EXT_FUNC]
+               |            └[OP_EMPTY]->nodePtr = NODE_EXT_IN
+               └[OP_EMPTY]->nodePtr = NODE_EXT
+    */
     ENode* funcENode = new ENode(OP_EXT_FUNC);
     for (Node* node : extNode->member) {
       if (node->type == NODE_EXT_OUT) continue;
@@ -590,7 +596,13 @@ void visitExtModule(graph* g, PNode* module) {
       funcENode->addChild(inENode);
     }
     extNode->valTree = new ExpTree(funcENode, extNode);
-    /* ext -> out */
+
+    /* ext -> out   Each out has it's own valTree
+     <ExpTree>: lval = root
+                |       └ [OP_EXT_FUNC]
+                |            └[OP_EMPTY]->nodePtr = NODE_EXT
+                └[OP_EMPTY]->nodePtr = NODE_EXT_OUT
+    */
     for (Node* node : extNode->member) {
       if (node->type == NODE_EXT_IN) continue;
       ENode* outFuncENode = new ENode(OP_EXT_FUNC);

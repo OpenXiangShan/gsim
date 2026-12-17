@@ -80,3 +80,9 @@
   constant-pruned `mux` operands leave a narrow (`<= 32`-bit) signed child
   inside a wider (`64`/`100`-bit) `OP_SUB`, verifying proper sign extension
   without shift-count overflow UB.
+
+- extmodule-vec.fir: Checks `extmodule` 1D and non-power-of-two 2D (`[3][2]`)
+  input and output `Vec` ports, `Bundle`-nested `Vec` ports (with `flip` and a
+  sibling scalar output), and `Vec`-of-`Bundle` ports, including downstream
+  combinational and register activation when blackbox outputs update without
+  top-level input changes.
