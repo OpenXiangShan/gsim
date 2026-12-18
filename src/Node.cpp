@@ -191,6 +191,16 @@ void Node::addUpdateTree() {
     whenNode->addChild(resetVal->getRoot());
     resetTree = new ExpTree(whenNode, this);
   }
+  // Preserve the pending reset value when normal writes are evaluated.
+  if (reset == UINTRESET) {
+    for (ExpTree* tree : getDst()->assignTree) {
+      ENode* whenNode = new ENode(OP_WHEN);
+      whenNode->addChild(resetCond->getRoot());
+      whenNode->addChild(nullptr);
+      whenNode->addChild(tree->getRoot());
+      tree->setRoot(whenNode);
+    }
+  }
 }
 
 bool Node::anyExtEdge() {
