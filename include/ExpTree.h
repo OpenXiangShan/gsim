@@ -244,10 +244,10 @@ public:
 
 /* 
   ExpTree: The expression tree that describe the computing expression of a node
-  ** The root represents the lvalue of expression (node that need to be updated)
+  ** The root is the expression (rvalue)
+  ** The lvalue is contains the expression of a node that need to be updated
   ** The internal node is a specific operations
   ** The leaf points to a real node
-
 */
 class ExpTree {
   ENode* root;

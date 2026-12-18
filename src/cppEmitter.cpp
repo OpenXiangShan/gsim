@@ -711,7 +711,7 @@ void graph::genSuperEval(SuperNode* super, std::string flagName, int indent) { /
     }
     /* save old EXT_OUT*/
     for (size_t i = 1; i < super->member.size(); i ++) {
-      if (!super->member[i]->needActivate()) continue;
+      if (!super->member[i]->needActivate() || super->member[i]->isArray()) continue;
       Node* extOut = super->member[i];
       emitBodyLock(indent, "%s %s = %s;\n", widthUType(extOut->width).c_str(), oldName(extOut).c_str(), extOut->name.c_str());
     }
