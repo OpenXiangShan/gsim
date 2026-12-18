@@ -327,7 +327,6 @@ void graph::genInterfaceInput(Node* input) {
     emitBodyLock(1, "memcpy(%s, val, sizeof(%s));\n", input->name.c_str(), input->name.c_str());
     /* update nodes in the same superNode */
     std::set<int> allNext;
-    if (input->isAsyncReset()) allNext.insert(input->super->cppId);
     for (Node* next : input->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
@@ -352,7 +351,6 @@ void graph::genInterfaceInput(Node* input) {
     emitBodyLock(2, "%s = val;\n", input->name.c_str());
     /* update nodes in the same superNode */
     std::set<int> allNext;
-    if (input->isAsyncReset()) allNext.insert(input->super->cppId);
     for (Node* next : input->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
@@ -799,6 +797,9 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     for (Node* next : node->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
+    /* The reset overwrites the pending value; recompute it for the next edge. */
+    Node* dst = node->type == NODE_REG_SRC ? node->getDst() : nullptr;
+    if (dst && dst != node && dst->status == VALID_NODE && dst->super && dst->super->cppId >= 0) allNext.insert(dst->super->cppId);
   }
 
   if (allNext.size() > 100) emitBodyLock(indent, "activateAll();\n");
@@ -845,9 +846,11 @@ void graph::genResetAll() {
   }
 
   emitFuncDecl(0, "void S%s::resetAll(){\n", name.c_str());
+  /* Async resets also apply at the clock edge: while asserted they win over
+     the pending register value, and they release on the same edge as a
+     synchronous reset. */
   for (size_t i = 0; i < resetSuper.size(); i ++) {
-    if (resetSuper[i]->superType == SUPER_ASYNC_RESET) continue;
-    genResetActivation(resetSuper[i], true, 1, i);
+    genResetActivation(resetSuper[i], resetSuper[i]->superType == SUPER_UINT_RESET, 1, i);
   }
   emitBodyLock(0, "}\n");
 }
