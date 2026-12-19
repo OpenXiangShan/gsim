@@ -31,6 +31,8 @@ GSIM accepts chirrtl, and compiles it to C++
 + Graph dumps: `--dump` turns on both DOT and JSON dumps for every stage; `--dump-json` / `--dump-dot` turn on a single format. Combine with `--dump-stages=a,b,c` to limit which stages emit (e.g., `AfterSplitNodes,ConstantAnalysis`). Set `--dir=tmp-out/gsim-dumps` to choose the output directory.
 + Extra debugging artifacts: `--dump-assign-tree` includes assignTree structure in JSON dumps; `--dump-const-status` writes `<name>_<stage>_ConstStatus.json` with per-node constant-analysis status.
 + Example: `build/gsim/gsim --dir tmp-out/gsim-dumps --dump --dump-stages=AfterSplitNodes,ConstantAnalysis --dump-assign-tree --log-level=1 ready-to-run/TestHarness-rocket.fir`
++ `--node-optimization-level=1|2|3` (default `3`) selects which original signals must remain observable in FST. Level 1 selects RTL declarations whose names do not start with `_`, including their aggregate members; level 2 selects module IO and top-level IO; level 3 emits surviving model fields. All levels run the full optimization pipeline, including node splitting. With `--trace-fst`, `waveNodes` records computation trees for selected signals, and dump functions reconstruct optimized aliases, constants, and expressions under their original names and widths. These values need not be stored or computed during normal simulation. Inputs, register state, and sampled memory reads needed by those trees remain available; without `--trace-fst`, retention does not affect optimization.
++ With the Makefile flow, use `make NODE_OPTIMIZATION_LEVEL=1 ...` or `make NODE_OPTIMIZATION_LEVEL=2 ...`. Add `WAVEFORM=1` when FST output is also needed.
 
 
 ## Papers and Presentations

@@ -152,6 +152,7 @@ void graph::commonExpr() {
       Node* aliasNode = iter.second[0];
       for (size_t i = 1; i < iter.second.size(); i ++) {
         Node* node = iter.second[i];
+        recordWaveReplacement(node, new ENode(aliasNode));
         aliasMap[node] = aliasNode;
         node->status = DEAD_NODE;
       }

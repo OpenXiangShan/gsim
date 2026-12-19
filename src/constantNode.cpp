@@ -943,8 +943,8 @@ void graph::constantMemory() {
             setNodeCons(port, mpz_get_str(NULL, 16, val));
           } else TODO();
         }
-        mem->status = CONSTANT_NODE;
-        setNodeCons(mem, mpz_get_str(NULL, 16, val));
+        mem->computeInfo = setNodeCons(mem, mpz_get_str(NULL, 16, val));
+        recordWaveConstant(mem);
       }
     }
     if (recomputeQueue.empty()) break;
@@ -1278,6 +1278,7 @@ void graph::constantAnalysis() {
         consNum ++;
         member->computeInfo = consMap[member];
         member->computeInfo->updateConsVal();
+        recordWaveConstant(member);
       }
     }
   }
@@ -1372,6 +1373,10 @@ void graph::constantAnalysis() {
   regsrc.erase(
     std::remove_if(regsrc.begin(), regsrc.end(), [](const Node* n){ return n->status == CONSTANT_NODE; }),
         regsrc.end()
+  );
+  memory.erase(
+    std::remove_if(memory.begin(), memory.end(), [](const Node* n){ return n->status == CONSTANT_NODE; }),
+    memory.end()
   );
 
   reconnectAll();
