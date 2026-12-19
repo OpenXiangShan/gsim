@@ -150,7 +150,7 @@ class Node {
   int wlatency;
   int depth;
   ExpTree* memTree = nullptr;
-  Node* parent = nullptr;
+  Node* parent = nullptr; // A--member-->B B--parent-->A
 /* used for registers */
   Node* regNext = nullptr;
   ExpTree* resetTree = nullptr;
