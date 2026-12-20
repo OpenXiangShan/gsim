@@ -52,9 +52,9 @@ std::string getAllocator() {
 #elif defined(GSIM_MALLOC_MIMALLOC)
   return "mimalloc";
 #elif defined(GSIM_MALLOC_TCMALLOC)
-  return "tcmalloc"
+  return "tcmalloc";
 #elif defined(GSIM_MALLOC_SYSTEM) && defined(__GLIBC__)
-  return "ptmalloc"
+  return "ptmalloc";
 #endif
   return "unknown";
 }
