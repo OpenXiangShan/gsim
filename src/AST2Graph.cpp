@@ -563,7 +563,8 @@ void visitExtModule(graph* g, PNode* module) {
       TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_EXTMOD);
       for (auto entry : portInfo->members) {
         if (entry.first->isClock) {
-          // Clock of the EXT module is ignored
+          // Clock of the EXT module won't be connect, thus ignored
+          entry.first->type = NODE_OTHERS;
         } else extNode->add_member(entry.first);
         addSignal(entry.first->name, entry.first);
       }
