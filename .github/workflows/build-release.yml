@@ -5,70 +5,111 @@ on:
     branches: ["master"]
   pull_request:
     branches: ["master"]
+  workflow_dispatch: # Build and test artifacts without publishing.
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      stable: ${{ steps.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+          persist-credentials: false
+      - name: Resolve release label
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/version.py
+
   build:
-    name: Build gsim
+    name: Build gsim (${{ matrix.llvm.version }}, ${{ matrix.os }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
-        llvm-version:
-          - 21.1.8
-          - 19.1.7
+        llvm:
+          - {version: '21.1.8', wheel: true}
+          - {version: '19.1.7', wheel: false}
         os:
           - ubuntu-latest
           - ubuntu-26.04-arm
     runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04 # glibc 2.35 on both architectures
+    defaults:
+      run:
+        shell: bash
+    env:
+      GSIM_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: false
 
       - name: Install dependencies
         run: |
-          sudo ENABLE_STATIC=true ./scripts/install-dependencies.sh
+          ./scripts/install-dependencies.sh
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils bzip2 libxml2 perl python3-venv
 
       - name: Install LLVM toolchain
         uses: KyleMayes/install-llvm-action@v2
         with:
-          version: ${{ matrix.llvm-version }}
+          version: ${{ matrix.llvm.version }}
 
       - name: Build gsim & verify
         run: |
-          # Build
-          make -j"$(nproc)" STATIC=1 build-gsim
-          # Rename to include compiler / arch info
-          GSIM_BIN=./build/gsim/gsim-clang${{ matrix.llvm-version }}-${{ runner.arch }}
-          mv ./build/gsim/gsim $GSIM_BIN
-          echo "GSIM_BIN=$GSIM_BIN" > $GITHUB_ENV
-          # Verify fully static binary: ldd prints "not a dynamic executable" for static binaries
-          ldd $GSIM_BIN 2>&1 | tee /dev/stderr | grep -q "not a dynamic executable"
-          # Verify gsim runs and prints help message
-          $GSIM_BIN -h >/dev/null
-          # Verify standalone --trace-fst emits embedded support files without include/gsimFst.h on disk
+          make -j"$(nproc)" RELEASE=1 build-gsim
+          GSIM_BIN=build/release/gsim/gsim
+          readelf -h "$GSIM_BIN" | grep -E 'Type: +EXEC'
+          ldd "$GSIM_BIN" | tee build/linked-libs
+          grep -F libstdc++.so build/linked-libs
+          if grep -E 'lib(gmp|jemalloc)\.so|not found' build/linked-libs; then exit 1; fi
+          "$GSIM_BIN" -h >/dev/null
+          version_info=$("$GSIM_BIN" --version)
+          grep -Fx "GSIM: $GSIM_VERSION" <<< "$version_info"
+          grep -Fx 'Allocator:jemalloc' <<< "$version_info"
+          "$GSIM_BIN" --parse-only test/signed-head.fir >/dev/null
+          # Exercise standalone FST generation without the source header on disk.
           tmpdir="$(mktemp -d)"
           mv include/gsimFst.h "$tmpdir/gsimFst.h.orig"
-          $GSIM_BIN --trace-fst --dir "$tmpdir/out" test/fst-custom-timestamp.fir >/dev/null
+          "$GSIM_BIN" --trace-fst --dir "$tmpdir/out" test/fst-custom-timestamp.fir >/dev/null
           cmp -s "$tmpdir/gsimFst.h.orig" "$tmpdir/out/gsimFst.h"
           test -s "$tmpdir/out/gsim_fst_impl.cpp"
           mv "$tmpdir/gsimFst.h.orig" include/gsimFst.h
           rm -rf "$tmpdir"
+          cp "$GSIM_BIN" build/release/gsim-clang${{ matrix.llvm.version }}-${{ runner.arch }}
+
+      - name: Package and test the CLI wheel
+        if: matrix.llvm.wheel && (github.event_name != 'push' || needs.version.outputs.stable)
+        run: make RELEASE=1 wheel
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: gsim-clang${{ matrix.llvm-version }}-${{ runner.arch }}
-          path: ${{ env.GSIM_BIN }}
+          name: gsim-clang${{ matrix.llvm.version }}-${{ runner.arch }}
+          path: |
+            build/release/gsim-clang*
+            build/release/*.whl
+          if-no-files-found: error
 
   release:
     name: Release on master
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [version, build]
+    if: github.event_name == 'push' && !needs.version.outputs.stable
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     concurrency:
       group: release-${{ github.ref }}
       cancel-in-progress: false
@@ -82,8 +123,8 @@ jobs:
       - name: Set release info
         id: release_info
         run: |
-          echo "date=$(date -u +%Y-%m-%d)" >> $GITHUB_OUTPUT
-          echo "sha=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -92,5 +133,51 @@ jobs:
           tag_name: master-${{ steps.release_info.outputs.date }}-${{ steps.release_info.outputs.sha }}
           name: gsim ${{ steps.release_info.outputs.date }} ${{ steps.release_info.outputs.sha }}
           body: ${{ github.event.head_commit.message }}
-          files: |
-            gsim*
+          files: gsim-clang*
+
+  stable:
+    needs: [version, build, ci]
+    if: github.event_name == 'push' && needs.version.outputs.stable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gsim-clang*
+          merge-multiple: true
+      - name: Release the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.stable }}
+        run: |
+          wheels=(xs_gsim-"$VERSION"-py3-none-manylinux_2_35_{x86_64,aarch64}.whl)
+          sha256sum gsim-clang* "${wheels[@]}" > SHA256SUMS
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes \
+              gsim-clang* "${wheels[@]}" SHA256SUMS
+          fi
+          test "$(gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha)" = "$GITHUB_SHA"
+
+  pypi:
+    needs: [version, stable]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify the published wheels, including on retries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.stable }}
+        run: |
+          gh release download "v$VERSION"
+          sha256sum --check SHA256SUMS
+          mkdir dist
+          mv xs_gsim-"$VERSION"-py3-none-manylinux_2_35_{x86_64,aarch64}.whl dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
