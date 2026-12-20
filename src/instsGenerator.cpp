@@ -1906,6 +1906,7 @@ std::string computeExtMod(SuperNode* super) {
         else inst += arg->name;
       }
     } else {
+      Assert(arg->status != CONSTANT_NODE, "Output of ext module must be referenceable");
       if (arg->isArray()) {
         for (size_t j = 0; j < arg->arrayEntryNum(); j ++) {
           if (j != 0) {

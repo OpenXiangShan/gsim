@@ -9,8 +9,7 @@ enum valStatus {
   VAL_VALID,
   VAL_CONSTANT,
   VAL_FINISH /* for printf/assert*/ ,
-  VAL_INVALID,
-  VAL_EXT
+  VAL_INVALID
 };
 enum valType {TYPE_NORMAL = 0, TYPE_ARRAY, TYPE_STMT};
 class valInfo {
@@ -28,6 +27,7 @@ public:
   int consLength = 0;
   int beg = -1;
   int end = -1;
+  /// For members of array/OP_GROUP/OP_WHEN
   std::vector<valInfo*> memberInfo;
   bool sameConstant = false;
   std::string boundsCheck;
@@ -63,6 +63,7 @@ public:
     opNum = 0;
   }
   void updateConsVal() {
+    // mask the consVal into width
     mpz_set_ui(mask, 1);
     mpz_mul_2exp(mask, mask, width);
     mpz_sub_ui(mask, mask, 1);

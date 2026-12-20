@@ -818,10 +818,16 @@ void Node::recomputeConstant() {
   }
 }
 
+/// There three cases for an array
+///     Case               ret->status    ret->memberInfo
+///  Dyn or overlap write   VAL_VALID       null
+///  Partial constant       VAL_VALID     [conInfo,Info,null]
+///  All same constant      VAL_CONSTANT  same as upper
+/// For case 3 Node::status = CONSTANT_NODE
 valInfo* Node::computeConstantArray() {
   valInfo* ret = new valInfo(width, sign);
-  std::set<int> allIdx;
-  bool anyVarIdx = false;
+  std::set<int> allIdx; // index that got written
+  bool mutipleWrite = false; // Is every index only written at most once?
   for (ExpTree* tree : assignTree) {
     std::string lvalue = name;
     if (tree->getlval()) {
@@ -829,10 +835,11 @@ valInfo* Node::computeConstantArray() {
       tree->getRoot()->computeConstant(this, false);
       int beg, end;
       std::tie(beg, end) = tree->getlval()->getIdx(this);
-      if (beg < 0) anyVarIdx = true;
+      if (beg < 0) mutipleWrite = true; // Dynamic access, can't determine
       else {
         for (int i = beg; i <= end; i ++) {
-          if (allIdx.find(i) != allIdx.end()) anyVarIdx = true;
+          // is same index get written at different assignTree?
+          if (allIdx.find(i) != allIdx.end()) mutipleWrite = true;
           allIdx.insert(i);
         }
       }
@@ -842,40 +849,28 @@ valInfo* Node::computeConstantArray() {
     }
   }
 
-  if (!anyVarIdx) {
+  if (!mutipleWrite) {
     int num = arrayEntryNum();
     ret->memberInfo.resize(num, nullptr);
     for (ExpTree* tree : assignTree) {
       int infoIdxBeg, infoIdxEnd;
       std::tie(infoIdxBeg, infoIdxEnd) = tree->getlval()->getIdx(this);
-      if (infoIdxBeg == infoIdxEnd) {
-        ret->memberInfo[infoIdxBeg] = consEMap[tree->getRoot()];
-      } else if (consEMap[tree->getRoot()]->status == VAL_CONSTANT) {
-        for (int i = 0; i <= infoIdxEnd - infoIdxBeg; i ++) ret->memberInfo[infoIdxBeg + i] = consEMap[tree->getRoot()];
-      } else if (consEMap[tree->getRoot()]->memberInfo.size() != 0) {
-        for (int i = 0; i <= infoIdxEnd - infoIdxBeg; i ++) {
-          ret->memberInfo[infoIdxBeg + i] = consEMap[tree->getRoot()]->getMemberInfo(i);
-        }
-      }
-    }
-
-    for (ExpTree* tree : assignTree) {
-      int infoIdxBeg, infoIdxEnd;
-      std::tie(infoIdxBeg, infoIdxEnd) = tree->getlval()->getIdx(this);
-      if (infoIdxBeg == infoIdxEnd) {
-        ret->memberInfo[infoIdxBeg] = consEMap[tree->getRoot()];
-      } else if (consEMap[tree->getRoot()]->status == VAL_CONSTANT) {
+      auto rootInfo = consEMap[tree->getRoot()];
+      if (infoIdxBeg == infoIdxEnd) { // single element write
+        ret->memberInfo[infoIdxBeg] = rootInfo;
+      } else if (rootInfo->status == VAL_CONSTANT) { // range write with constant
         for (int i = 0; i <= infoIdxEnd - infoIdxBeg; i ++)
-          ret->memberInfo[infoIdxBeg + i] = consEMap[tree->getRoot()];
-      } else if (consEMap[tree->getRoot()]->memberInfo.size() != 0) {
+          ret->memberInfo[infoIdxBeg + i] = rootInfo;
+      } else if (rootInfo->memberInfo.size() != 0) { // rValue already has memberInfo
         for (int i = 0; i <= infoIdxEnd - infoIdxBeg; i ++) {
-          ret->memberInfo[infoIdxBeg + i] = consEMap[tree->getRoot()]->getMemberInfo(i);
+          ret->memberInfo[infoIdxBeg + i] = rootInfo->getMemberInfo(i);
         }
       }
     }
 
     mpz_t sameConsVal;
     mpz_init(sameConsVal);
+    // is the whole array constant?
     bool isStart = true;
     bool isSame = true;
     for (int i = 0; i < num; i++) {
@@ -1021,17 +1016,6 @@ valInfo* Node::computeConstant() {
     return computeInfo;
   }
 
-  // External modules (including DiffExt*) are side-effectful; keep their inputs alive.
-  if (isExt()) {
-    valInfo* ret = new valInfo(width, sign);
-    ret->status = VAL_EXT;
-    if (globalConfig.LogLevel > 1) {
-      fprintf(stderr, "[ConstEval] %s treated as EXT (line=%d)\n", name.c_str(), __LINE__);
-    }
-    consMap[this] = ret;
-    return ret;
-  }
-
   Assert(status != DEAD_NODE, "compute constant deadNode %s\n", name.c_str());
   if (width == 0) {
     status = CONSTANT_NODE;
@@ -1046,24 +1030,15 @@ valInfo* Node::computeConstant() {
   }
   if (assignTree.size() == 0) {
     valInfo* ret = new valInfo(width, sign);
-    bool feedsExt = false;
-    for (Node* nxt : next) {
-      if (nxt->isExt()) { feedsExt = true; break; }
-    }
     if (type == NODE_OTHERS) {
-      if (feedsExt) {
-        ret->status = VAL_EXT;
-        status = VALID_NODE;
-      } else {
-        status = CONSTANT_NODE;
-        ret->setConstantByStr("0");
-      }
+      status = CONSTANT_NODE;
+      ret->setConstantByStr("0");
     } else if (type == NODE_REG_DST) {
       ret->status = VAL_EMPTY;
     }
     if (globalConfig.LogLevel > 1) {
-      fprintf(stderr, "[ConstEval] %s assignTree empty -> status=%d feedsExt=%d type=%d line=%d\n",
-              name.c_str(), ret->status, feedsExt, type, __LINE__);
+      fprintf(stderr, "[ConstEval] %s assignTree empty -> status=%d type=%d line=%d\n",
+              name.c_str(), ret->status, type, __LINE__);
     }
     consMap[this] = ret;
     return ret;
@@ -1077,17 +1052,6 @@ valInfo* Node::computeConstant() {
   if (globalConfig.LogLevel > 1) {
     fprintf(stderr, "[ConstEval] %s aggregate assignTree status=%d sameConst=%d line=%d\n",
             name.c_str(), ret ? ret->status : -1, ret ? ret->sameConstant : 0, __LINE__);
-  }
-  bool feedsExt = false;
-  for (Node* nxt : next) {
-    if (nxt->isExt()) { feedsExt = true; break; }
-  }
-  if (feedsExt && (ret->status == VAL_INVALID || ret->status == VAL_EMPTY || ret->status == VAL_VALID)) {
-    if (globalConfig.LogLevel > 1) {
-      fprintf(stderr, "[ConstEval] %s feeds EXT -> promote to VAL_EXT (prevStatus=%d line=%d)\n",
-              name.c_str(), ret->status, __LINE__);
-    }
-    ret->status = VAL_EXT;
   }
   if (type == NODE_OTHERS && (ret->status == VAL_INVALID || ret->status == VAL_EMPTY)) {
     if (globalConfig.LogLevel > 1) {
