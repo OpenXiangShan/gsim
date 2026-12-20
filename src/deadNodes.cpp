@@ -58,8 +58,9 @@ void graph::removeDeadNodes() {
   for (Node* special : specialNodes) add(special);
   for (Node* state : waveStateRoots) add(state);
   for (SuperNode* super : sortedSuper) {
-    for (Node* member : super->member) {
-      if (member->type == NODE_EXT || member->type == NODE_EXT_IN || member->type == NODE_EXT_OUT) add(member);
+    if (super->superType == SUPER_EXTMOD) {
+      //NODE_EXT_IN will be added as long as it has not became CONSTANT_NODE yet
+      for(auto member :super->member) add(member);
     }
   }
   while (!s.empty()) {
@@ -79,9 +80,6 @@ void graph::removeDeadNodes() {
         if (port->type == NODE_WRITER) add(port);
         if (port->type == NODE_READWRITER) add(port);
       }
-    } else if (top->type == NODE_EXT_OUT) {
-      Node* ext = top->parent;
-      for (Node* member : ext->member) add(member);
     }
   }
 

@@ -120,17 +120,17 @@ static inline bool shouldDumpStage(const std::string& name) {
 #define FUNC_WRAPPER(func, name) FUNC_WRAPPER_INTERNAL(func, name, true)
 
 static void printVersionBrief() {
-  std::cout << "GSIM " << GSIM_VERSION << "\n";
+  std::cout << "GSIM: " << GSIM_VERSION << "\n"
+            << "Allocator:" << os::getAllocator() << "\n";
 }
 
 static void printVersionDetail() {
-  std::cout << "GSIM " << GSIM_VERSION << "\n"
-            << "Build Date: " << GSIM_BUILD_DATE << "\n"
+  std::cout << "Build Date: " << GSIM_BUILD_DATE << "\n"
             << "Build CXX: " << GSIM_CXX_VERSION << "\n";
 }
 
 static void printUsage(const char* ProgName) {
-  printVersionBrief();
+  printVersionDetail();
   std::cout << "Usage: " << ProgName << " [options] <input file>\n"
             << "Options:\n"
             << "  -h, --help                       Display this help message and exit.\n"
@@ -380,6 +380,9 @@ static const char* readFile(const char *InputFileName, size_t &size) {
  */
 int main(int argc, char** argv) {
   TIMER_START(total);
+  os::memoryAdvices();
+  printVersionBrief();
+
   graph* g = NULL;
   static int dumpIdx = 0;
   const char *InputFileName = parseCommandLine(argc, argv);

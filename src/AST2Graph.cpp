@@ -34,7 +34,10 @@ void fillEmptyWhen(ExpTree* newTree, ENode* oldNode);
 
 /* map between module name and module pnode*/
 static std::map<std::string, PNode*> moduleMap;
-/* prefix trace. module1, module1$module2 module1$a_b_c...*/
+/* prefix trace for flattening.
+  e.g. module1, module1$module2, module1$bundle1$$member3...
+  push a separator+name every we get into a module of a
+  field of a bundle */
 static std::stack<std::string> prefixTrace;
 static std::map<std::string, Node*> allSignals;
 static std::map<std::string, AggrParentNode*> allAggr; // CHECK: any other aggr nodes ?
@@ -170,9 +173,9 @@ TypeInfo* visitField(graph* g, PNode* field, NodeType parentType) {
 }
 
 /*
-fields:                 { $$ = new PList(); }
-    | fields ',' field  { $$ = $1; $$->append($3); }
-    | field             { $$ = new PList($1); }
+fields:                      { $$ = newPList(); }
+    | fields[list] ',' field { $$ = $list; $$->append($field); }
+    | field                  { $$ = newPList($1); }
 */
 TypeInfo* visitFields(graph* g, PNode* fields, NodeType parentType) {
   TypeInfo* info = new TypeInfo();
@@ -246,7 +249,7 @@ TypeInfo* visitType(graph* g, PNode* ptype, NodeType parentType) {
 /*
 port: Input ALLID ':' type info    { $$ = newNode(P_INPUT, synlineno(), $5, $2, 1, $4); }
     | Output ALLID ':' type info   { $$ = newNode(P_OUTPUT, synlineno(), $5, $2, 1, $4); }
-all nodes are stored in aggrMember
+all nodes are stored in members
 */
 TypeInfo* visitPort(graph* g, PNode* port, PNodeType modType) {
   TYPE_CHECK(port, 1, 1, P_INPUT, P_OUTPUT);
@@ -259,7 +262,7 @@ TypeInfo* visitPort(graph* g, PNode* port, PNodeType modType) {
     node->updateInfo(info);
     info->add(node, false);
   }
-  for (auto entry : info->aggrMember) markRetained(entry.first, port->name, true);
+  for (auto entry : info->members) markRetained(entry.first, port->name, true);
   prefix_pop();
   return info;
 }
@@ -274,7 +277,7 @@ void visitTopPorts(graph* g, PNode* ports) {
   for (int i = 0; i < ports->getChildNum(); i ++) {
     PNode* port = ports->getChild(i);
     TypeInfo* info = visitPort(g, port, P_CIRCUIT);
-    for (auto entry : info->aggrMember) {
+    for (auto entry : info->members) {
       Node* node = entry.first;
       addSignal(node->name, node);
       if (node->type == NODE_INP) g->input.push_back(node);
@@ -517,7 +520,7 @@ void visitModule(graph* g, PNode* module) {
   for (int i = 0; i < ports->getChildNum(); i ++) {
     TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_MOD);
 
-    for (auto entry : portInfo->aggrMember) {
+    for (auto entry : portInfo->members) {
       Node* node = entry.first;
       addSignal(node->name, node);
     }
@@ -569,10 +572,10 @@ void visitExtModule(graph* g, PNode* module) {
     PNode* ports = module->getChild(0);
     for (int i = 0; i < ports->getChildNum(); i ++) {
       TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_EXTMOD);
-      for (auto entry : portInfo->aggrMember) {
+      for (auto entry : portInfo->members) {
         if (entry.first->isClock) {
-          if (!extNode->clock) extNode->clock = entry.first;
-          else entry.first->type = NODE_OTHERS;
+          // Clock of the EXT module won't be connect, thus ignored
+          entry.first->type = NODE_OTHERS;
         } else extNode->add_member(entry.first);
         addSignal(entry.first->name, entry.first);
       }
@@ -586,8 +589,14 @@ void visitExtModule(graph* g, PNode* module) {
       PNode* param = params->getChild(i);
       extNode->params.push_back(std::make_pair(param->type == P_PARAM_INT, param->getExtra(0)));
     }
-    /* construct valTree for every output and NODE_EXT */
-    /* in -> ext */
+    /* construct valTree for every output and NODE_EXT, for graph/dataflow analysis only
+       OP_EXT_FUNC has some exemptions during later pass*/
+    /* in -> ext
+    <ExpTree>: lval = root
+               |       └ [OP_EXT_FUNC]
+               |            └[OP_EMPTY]->nodePtr = NODE_EXT_IN
+               └[OP_EMPTY]->nodePtr = NODE_EXT
+    */
     ENode* funcENode = new ENode(OP_EXT_FUNC);
     for (Node* node : extNode->member) {
       if (node->type == NODE_EXT_OUT) continue;
@@ -595,7 +604,13 @@ void visitExtModule(graph* g, PNode* module) {
       funcENode->addChild(inENode);
     }
     extNode->valTree = new ExpTree(funcENode, extNode);
-    /* ext -> out */
+
+    /* ext -> out   Each out has it's own valTree
+     <ExpTree>: lval = root
+                |       └ [OP_EXT_FUNC]
+                |            └[OP_EMPTY]->nodePtr = NODE_EXT
+                └[OP_EMPTY]->nodePtr = NODE_EXT_OUT
+    */
     for (Node* node : extNode->member) {
       if (node->type == NODE_EXT_IN) continue;
       ENode* outFuncENode = new ENode(OP_EXT_FUNC);
@@ -616,7 +631,7 @@ void visitWireDef(graph* g, PNode* wire) {
 
   TypeInfo* info = visitType(g, wire->getChild(0), NODE_OTHERS);
 
-  for (auto entry : info->aggrMember) {
+  for (auto entry : info->members) {
     markRetained(entry.first, wire->name);
     addSignal(entry.first->name, entry.first);
   }
@@ -650,9 +665,9 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
     src->updateInfo(info);
     info->add(src, false);
   }
-  for (auto entry : info->aggrMember) markRetained(entry.first, reg->name);
+  for (auto entry : info->members) markRetained(entry.first, reg->name);
   // add reg_src and red_dst to all signals
-  for (auto entry : info->aggrMember) {
+  for (auto entry : info->members) {
     Node* src = entry.first;
     g->addReg(src);
     Node* dst = src->dup();
@@ -682,8 +697,8 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
   ASTExpTree* resetVal = visitExpr(g, reg->getChild(3));
   Assert(!resetCond->isAggr(), "reg %s: reset cond can never be aggregate\n", reg->name);
   // all aggregate nodes share the same resetCond ExpRoot
-  for (size_t i = 0; i < info->aggrMember.size(); i ++) {
-    Node* src = info->aggrMember[i].first;
+  for (size_t i = 0; i < info->members.size(); i ++) {
+    Node* src = info->members[i].first;
     src->resetCond = new ExpTree(resetCond->getExpRoot(), src);
     if (info->isAggr())
       src->resetVal = new ExpTree(resetVal->getAggr(i), src);
@@ -811,7 +826,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
 
   if (type->isAggr()) {
     memoryMap[topPrefix()] = std::make_pair(std::vector<Node*>(), std::vector<AggrParentNode*>());
-    for (auto& entry : type->aggrMember) {
+    for (auto& entry : type->members) {
       entry.first->dimension.erase(entry.first->dimension.begin());
       auto* node = entry.first;
       node->type = NODE_MEMORY;

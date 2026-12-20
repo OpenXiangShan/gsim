@@ -76,8 +76,14 @@ static std::map<NodeStatus, const char*> NodeStatus2Name = {
 };
 
 void ExpTree::display(int depth) {
-  if (getlval()) getlval()->display(depth);
-  if (getRoot()) getRoot()->display(depth);
+  if (getlval()) {
+    printf("%sL-value:\n",std::string((depth - 1) * 2, ' ').c_str());
+    getlval()->display(depth);
+  }
+  if (getRoot()) {
+    printf("%sR-value:\n",std::string((depth - 1) * 2, ' ').c_str());
+    getRoot()->display(depth);
+  }
 }
 
 void StmtTree::display() {
@@ -178,11 +184,12 @@ void ENode::display(int depth) {
       printf("%s(EMPTY)\n",std::string(depth * 2, ' ').c_str());
       continue;
     }
-    printf("%s(%d %s %p) %s %s [width=%d, sign=%d, type=%s, lineno=%d]", std::string(depth * 2, ' ').c_str(), top->opType,
+    printf("%s(%d %s %p) %s %s ", std::string(depth * 2, ' ').c_str(), top->opType,
            top->nodePtr ? "node" : OP2Name[top->opType], top, (top->nodePtr) ? top->nodePtr->name.c_str() : (top->opType == OP_READ_MEM || top->opType == OP_WRITE_MEM ? top->memoryNode->name.c_str() : ""),
-           top->strVal.c_str(), top->width,
-           top->sign, (top->nodePtr) ? NodeType2Name[top->nodePtr->type] : NodeType2Name[NODE_INVALID], top->nodePtr ? top->nodePtr->lineno : -1);
-    for (int val : top->values) printf(" %d", val);
+           top->strVal.c_str());
+    for (int val : top->values) printf("%d ", val);
+    printf("[width=%d, sign=%d, type=%s, lineno=%d]",
+           top->width, top->sign, (top->nodePtr) ? NodeType2Name[top->nodePtr->type] : NodeType2Name[NODE_INVALID], top->nodePtr ? top->nodePtr->lineno : -1);
     printf("\n");
     for (int i = top->child.size() - 1; i >= 0; i --) {
       ENode* childENode = top->child[i];

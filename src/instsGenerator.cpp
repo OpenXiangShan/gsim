@@ -1900,7 +1900,7 @@ std::string computeExtMod(SuperNode* super) {
           if (arg->status == CONSTANT_NODE) {
             inst += arg->computeInfo->valStr;
           } else {
-            inst += arg->name + "[" + std::to_string(j) + "]";
+            inst += arg->name + idx2Str(arg, j, 0);
           }
           funcDecl += widthUType(arg->width) + " _" + std::to_string(argIdx ++);
         }
@@ -1910,8 +1910,16 @@ std::string computeExtMod(SuperNode* super) {
         else inst += arg->name;
       }
     } else {
+      Assert(arg->status != CONSTANT_NODE, "Output of ext module must be referenceable");
       if (arg->isArray()) {
-        TODO();
+        for (size_t j = 0; j < arg->arrayEntryNum(); j ++) {
+          if (j != 0) {
+            funcDecl += ", ";
+            inst += ", ";
+          }
+          inst += arg->name + idx2Str(arg, j, 0);
+          funcDecl += widthUType(arg->width) + "& _" + std::to_string(argIdx ++);
+        }
       } else {
         funcDecl += widthUType(arg->width) + "& _" + std::to_string(argIdx ++);
         inst += arg->name;
@@ -1925,7 +1933,6 @@ std::string computeExtMod(SuperNode* super) {
 }
 
 void graph::instsGenerator() {
-  maxConcatNum = 0;
   std::set<Node*> s;
   std::set<Node*> s_array;
   for (SuperNode* super : sortedSuper) {
