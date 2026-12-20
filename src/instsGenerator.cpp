@@ -1928,7 +1928,6 @@ std::string computeExtMod(SuperNode* super) {
 }
 
 void graph::instsGenerator() {
-  maxConcatNum = 0;
   std::set<Node*> s;
   std::set<Node*> s_array;
   for (SuperNode* super : sortedSuper) {
