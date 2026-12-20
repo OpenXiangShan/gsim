@@ -19,9 +19,12 @@ GSIM accepts chirrtl, and compiles it to C++
 
 ## Usage
 
++ Linux releases require glibc 2.35+ and the system C++ runtime. The `x86_64` wheel requires **x86-64-v3** (pip cannot check CPU features); the `aarch64` wheel targets Armv8-A.
++ To install a downloaded wheel, run `python3 -m pip install --no-index --find-links=. xs-gsim` in its directory, then `gsim --help`.
 + Run `make build-gsim` to build GSIM
 + Build a static binary locally with `make STATIC=1 build-gsim`.
 + Run `make -j"$(nproc)" RELEASE=1 build-gsim` to build `build/release/gsim/gsim` with GNU Make 4.3+, Clang and LLD. This downloads and builds GMP and jemalloc.
++ Run `make RELEASE=1 wheel` to build and package the CLI in `build/release/` (Python 3.10+ with `venv`). Use a fresh `BUILD_DIR` when changing `GSIM_VERSION` or toolchains.
 + Run `build/gsim/gsim $(chirrtl-file)` to compile chirrtl to C++
 + Refer to `build/gsim/gsim --help` for more information
 + See [C++ harness example](https://github.com/jaypiper/simulator/blob/master/emu/emu.cpp) to know how it interacts with the emitted C++ code.
