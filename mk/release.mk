@@ -1,5 +1,5 @@
 ##############################################
-### Optimized Linux CLI (make RELEASE=1 build-gsim)
+### Optimized Linux CLI (make RELEASE=1 build-gsim or wheel)
 ##############################################
 
 RELEASE_DIR := $(BUILD_DIR)/release
@@ -59,3 +59,7 @@ $(DEPS)/lib/libjemalloc.a $(DEPS)/include/jemalloc/jemalloc.h &: mk/release.mk
 	  CFLAGS='-O3 $(RELEASE_FLAGS)' CXXFLAGS='-O3 $(RELEASE_FLAGS)'
 	if test -f $(JEMALLOC_SRC)/Makefile; then $(MAKE) -C $(JEMALLOC_SRC) install_include install_lib_static; fi
 	cp $(JEMALLOC_SRC)/COPYING $(DEPS)/licenses/jemalloc-COPYING
+
+.PHONY: wheel
+wheel: $(GSIM_BIN)
+	cd $(RELEASE_DIR) && bash $(abspath scripts/release/wheel.sh) $(abspath $<) '$(GSIM_VERSION)' $(DEPS)/licenses
