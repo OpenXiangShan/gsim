@@ -562,12 +562,8 @@ void visitExtModule(graph* g, PNode* module) {
     for (int i = 0; i < ports->getChildNum(); i ++) {
       TypeInfo* portInfo = visitPort(g, ports->getChild(i), P_EXTMOD);
       for (auto entry : portInfo->members) {
-        // If only one clock is provided, it should not be constant 0, otherwise
-        // this extmodule will be optimised out.
-        // If mutiple clock are provided, later ones will be discarded
         if (entry.first->isClock) {
-          if (!extNode->clock) extNode->clock = entry.first;
-          else entry.first->type = NODE_OTHERS;
+          // Clock of the EXT module is ignored
         } else extNode->add_member(entry.first);
         addSignal(entry.first->name, entry.first);
       }

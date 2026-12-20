@@ -208,16 +208,6 @@ void graph::clockOptimize(std::map<std::string, Node*>& allSignals) {
         node->getSrc()->resetTree = nullptr;
         node->getSrc()->reset = ZERO_RESET;
       }
-    } else if (node->type == NODE_EXT && node->clock) {
-      clockVal* val = clockMap[node->clock];
-      if (val->node) {
-        ENode* clockENode = new ENode(val->node);
-        clockENode->width = val->node->width;
-        node->clock->assignTree[0]->setRoot(clockENode);
-      } else {
-        for (Node* member : node->member)
-          member->setConstantZero(0);
-      }
     } else if (node->type == NODE_READER || node->type == NODE_WRITER || node->type == NODE_READWRITER) {
       clockVal* val = nullptr;
       Node* clockMember = nullptr;
