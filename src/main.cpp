@@ -119,18 +119,17 @@ static inline bool shouldDumpStage(const std::string& name) {
 #define FUNC_WRAPPER(func, name) FUNC_WRAPPER_INTERNAL(func, name, true)
 
 static void printVersionBrief() {
-  std::cout << "GSIM: " << GSIM_VERSION << "  "
+  std::cout << "GSIM: " << GSIM_VERSION << "\n"
             << "Allocator:" << os::getAllocator() << "\n";
 }
 
 static void printVersionDetail() {
-  printVersionBrief();
   std::cout << "Build Date: " << GSIM_BUILD_DATE << "\n"
             << "Build CXX: " << GSIM_CXX_VERSION << "\n";
 }
 
 static void printUsage(const char* ProgName) {
-  printVersionBrief();
+  printVersionDetail();
   std::cout << "Usage: " << ProgName << " [options] <input file>\n"
             << "Options:\n"
             << "  -h, --help                       Display this help message and exit.\n"
