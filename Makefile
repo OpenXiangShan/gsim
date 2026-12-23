@@ -137,6 +137,10 @@ difftest: $(target)$(SIMPOINT_VAR)
 GSIM_BUILD_DIR = $(BUILD_DIR)/gsim
 GSIM_BIN = $(GSIM_BUILD_DIR)/gsim
 
+ifeq ($(RELEASE),1)
+include mk/release.mk
+endif
+
 PARSER_DIR = parser
 LEXICAL_NAME = lexical
 SYNTAX_NAME = syntax
@@ -191,7 +195,9 @@ $(foreach x, $(PARSER_GEN_SRCS), $(eval \
 $(foreach x, $(GSIM_SRCS), $(eval \
 	$(call CXX_TEMPLATE, $(GSIM_BUILD_DIR)/$(basename $(x)).o, $(x), $(CXXFLAGS), GSIM_OBJS, $(PARSER_GEN_HEADER))))
 
-$(eval $(call LD_TEMPLATE, $(GSIM_BIN), $(GSIM_OBJS), $(CXXFLAGS) -lgmp $(GSIM_MALLOC)))
+$(GSIM_OBJS): $(GSIM_DEPS)
+GSIM_LDFLAGS ?= -lgmp $(GSIM_MALLOC)
+$(eval $(call LD_TEMPLATE, $(GSIM_BIN), $(GSIM_OBJS) $(GSIM_ARCHIVES), $(CXXFLAGS) $(GSIM_LDFLAGS)))
 
 build-gsim: $(GSIM_BIN)
 
