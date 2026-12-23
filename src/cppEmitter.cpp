@@ -1326,11 +1326,8 @@ void graph::cppEmitter() {
   for (Node* mem : memory) genNodeDef(header, mem);
   fprintf(header, "uint32_t _var_end;\n");
 
-  emitBodyLock(0, "// initialize registers with reset value 0 to overwrite the rand() results\n" );
-  emitBodyLock(1, "memset(&_var_start, 0, &_var_end - &_var_start);\n");
-
   emitBodyLock(0, "#else\n" // RANDOMIZE_INIT
-               "  memset(&_var_start, 0, &_var_end - &_var_start);\n"
+               "  memset(&_var_start, 0, (char*)&_var_end - (char*)&_var_start);\n"
                "#endif\n");
 
   if (globalConfig.TraceFst) {
