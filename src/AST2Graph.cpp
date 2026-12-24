@@ -63,6 +63,15 @@ static inline Node* allocNode(NodeType type = NODE_OTHERS, std::string name = ""
   return node;
 }
 
+// Decide from the RTL declaration before names are flattened or nodes synthesized.
+static void markRetained(Node* node, const std::string& declarationName, bool moduleIO = false) {
+  if (globalConfig.NodeOptimizationLevel == 1) {
+    node->retained = !declarationName.empty() && declarationName.front() != '_';
+  } else if (globalConfig.NodeOptimizationLevel == 2) {
+    node->retained = moduleIO;
+  }
+}
+
 static inline void addSignal(std::string s, Node* n) {
   Assert(allSignals.find(s) == allSignals.end(), "Signal %s is already in allSignals\n", s.c_str());
   Assert(allAggr.find(s) == allAggr.end(), "Signal %s is already in allAggr\n", s.c_str());
@@ -240,7 +249,7 @@ TypeInfo* visitType(graph* g, PNode* ptype, NodeType parentType) {
 /*
 port: Input ALLID ':' type info    { $$ = newNode(P_INPUT, synlineno(), $5, $2, 1, $4); }
     | Output ALLID ':' type info   { $$ = newNode(P_OUTPUT, synlineno(), $5, $2, 1, $4); }
-all nodes are stored in aggrMember
+all nodes are stored in members
 */
 TypeInfo* visitPort(graph* g, PNode* port, PNodeType modType) {
   TYPE_CHECK(port, 1, 1, P_INPUT, P_OUTPUT);
@@ -253,6 +262,7 @@ TypeInfo* visitPort(graph* g, PNode* port, PNodeType modType) {
     node->updateInfo(info);
     info->add(node, false);
   }
+  for (auto entry : info->members) markRetained(entry.first, port->name, true);
   prefix_pop();
   return info;
 }
@@ -536,6 +546,7 @@ void visitExtModule(graph* g, PNode* module) {
            "invalid clockgate ports");
     auto addGatePort = [&](std::string name, bool isClock) {
       Node* node = allocNode(NODE_OTHERS, prefixName(SEP_MODULE, name), module->lineno);
+      markRetained(node, name, true);
       node->width = 1; node->sign = false; node->isClock = isClock;
       addSignal(node->name, node);
       return node;
@@ -621,12 +632,14 @@ void visitWireDef(graph* g, PNode* wire) {
   TypeInfo* info = visitType(g, wire->getChild(0), NODE_OTHERS);
 
   for (auto entry : info->members) {
+    markRetained(entry.first, wire->name);
     addSignal(entry.first->name, entry.first);
   }
   for (AggrParentNode* aggr : info->aggrParent) addAggr(aggr->name, aggr);
   if (!info->isAggr()) {
     Node* node = allocNode(NODE_OTHERS, topPrefix(), wire->lineno);
     node->updateInfo(info);
+    markRetained(node, wire->name);
     addSignal(node->name, node);
   }
 
@@ -652,6 +665,7 @@ void visitRegDef(graph* g, PNode* reg, PNodeType type) {
     src->updateInfo(info);
     info->add(src, false);
   }
+  for (auto entry : info->members) markRetained(entry.first, reg->name);
   // add reg_src and red_dst to all signals
   for (auto entry : info->members) {
     Node* src = entry.first;
@@ -769,6 +783,7 @@ static void visitChirrtlMemPort(graph* g, PNode* port) {
     int width = mem->width;
     std::string suffix = replacePrefix(memName, "", mem->name).c_str();
     Node* portNode = visitChirrtlPort(g, port, width, depth, sign, suffix, mem, addr_enode, clock_node);
+    markRetained(portNode, port->name);
     mem->add_member(portNode);
     addSignal(portNode->name, portNode);
     memoryMembers.push_back(portNode);
@@ -815,6 +830,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
       entry.first->dimension.erase(entry.first->dimension.begin());
       auto* node = entry.first;
       node->type = NODE_MEMORY;
+      markRetained(node, mem->name);
       node->extraInfo = ruw;
       memoryMap[topPrefix()].first.push_back(node);
       g->memory.push_back(node);
@@ -827,6 +843,7 @@ static void visitChirrtlMemory(graph* g, PNode* mem) {
     memoryMap[topPrefix()] = std::make_pair(std::vector<Node*>{memNode}, std::vector<AggrParentNode*>());
     g->memory.push_back(memNode);
     memNode->updateInfo(type);
+    markRetained(memNode, mem->name);
     memNode->set_memory(depth, rlatency, wlatency);
   }
 
@@ -915,6 +932,7 @@ void visitNode(graph* g, PNode* node) {
     AggrParentNode* aggrNode = allocNodeFromAggr(g, exp->getParent());
     Assert(aggrNode->size() == exp->getAggrNum(), "aggrMember num %d tree num %d", aggrNode->size(), exp->getAggrNum());
     for (int i = 0; i < aggrNode->size(); i ++) {
+      markRetained(aggrNode->member[i].first, node->name);
       aggrNode->member[i].first->valTree = new ExpTree(exp->getAggr(i), aggrNode->member[i].first);
       aggrNode->member[i].first->dimension.clear();
       std::vector<int> dims = exp->getAggr(i)->getDim();
@@ -923,6 +941,7 @@ void visitNode(graph* g, PNode* node) {
     addAggr(aggrNode->name, aggrNode);
   } else {
     Node* n = allocNode(NODE_OTHERS, topPrefix(), node->lineno);
+    markRetained(n, node->name);
     std::vector<int> dims = exp->getExpRoot()->getDim();
     n->dimension.insert(n->dimension.end(), dims.begin(), dims.end());
 
@@ -1706,7 +1725,7 @@ graph* AST2Graph(PNode* root) {
   for (auto it : allSignals) {
     if ((it.second->type == NODE_OTHERS || it.second->type == NODE_READER || it.second->type == NODE_WRITER || it.second->type == NODE_READWRITER ||
         it.second->type == NODE_SPECIAL || it.second->type == NODE_EXT || it.second->type == NODE_EXT_IN || it.second->type == NODE_OUT)
-        && it.second->super->prev.size() == 0) {
+        && it.second->super->depPrev.size() == 0) {
       g->supersrc.push_back(it.second->super);
     }
     if (it.second->isArray()) {

@@ -93,4 +93,5 @@ void graph::exprOpt() {
   }
 
   reconnectAll();
+  updateWaveNodes();
 }
