@@ -10,6 +10,7 @@ circuit FstActivationFields :
 
     regreset state : UInt<64>, clock, reset, UInt<64>(0)
     node shared = xor(a, state)
+    node eliminated_alias = shared
     node cross = bits(add(shared, b), 63, 0)
     connect state, cross
     connect first, or(shared, b)

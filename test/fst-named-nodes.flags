@@ -1,0 +1,1 @@
+--trace-fst --node-optimization-level=1 --trace-fst-max-elems=0 --trace-fst-max-width=0

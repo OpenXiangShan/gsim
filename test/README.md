@@ -39,7 +39,8 @@
   unsigned without host sign-extension bits when concatenated with other bits.
 
 - fst-activation-fields.fir: Checks that shared intermediate signals spanning
-  supernodes appear in the FST after activation determines their model storage.
+  supernodes appear in the FST after activation determines their model storage,
+  and that an unused alias (`eliminated_alias`) is absent at default level 3.
   Its companion flags enable FST and limit supernodes to one node. The runtime
   checks the generated model, then reads the actual FST and verifies one 64-bit
   declaration per signal (`shared`, `cross`) and their values over four samples.
@@ -49,6 +50,17 @@
 - async-reset-constant.fir: Regression for `supersrc` using `prev` rather than
   `depPrev` so constant-driven `AsyncReset` wires with register-dependency edges
   stay reachable during `splitArray()`.
+
+- fst-named-nodes.fir: Checks `--node-optimization-level=1` waveform recovery
+  across named alias chains, DCE recovery over underscored intermediates,
+  used-width preservation, scalar and wide (>64-bit) constants, split 256-bit
+  registers, signed expressions, retained `rdwr mport` ports on underscored
+  memories (with sibling writers kept alive and pre-write sampled values
+  preserved), and empty-array filtering with unlimited array limits.
+
+- fst-module-io.fir: Checks `--node-optimization-level=2` waveform retention
+  for child module IO ports (including underscored ports) while verifying that
+  eliminated internal signals are absent from the FST.
 
 - array-alias-index.fir: Checks that array alias replacement traverses copied
   dynamic subscript expressions, including chained index aliases. The runtime
