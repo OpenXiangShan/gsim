@@ -26,6 +26,8 @@
   including comparisons and signed extension from narrowed ports.
 - cat-eq-constant.fir: Checks constant slicing in the
   `cat(lhs, rhs) == constant` optimization.
+- async-reset-shared-node.fir: Checks a node that drives both an asynchronous
+  reset and logic in another supernode (replication must keep it).
 - repro-usefulreset.fir: Minimized FIR reproducer for GSIM issue #106, used to guard against ConstantAnalysis hangs and OOM regressions.
 - signed-node-shr.fir: Checks constant propagation of a signed right shift
   whose operand is a node reference.
