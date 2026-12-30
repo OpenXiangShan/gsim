@@ -27,6 +27,9 @@
 - cat-eq-constant.fir: Checks constant slicing in the
   `cat(lhs, rhs) == constant` optimization.
 - repro-usefulreset.fir: Minimized FIR reproducer for GSIM issue #106, used to guard against ConstantAnalysis hangs and OOM regressions.
+- register-driven-reset.fir: Checks that a synchronous reset driven by a
+  register without a reset of its own is kept, in the same module and through
+  the `Reset` port of a child module.
 - signed-node-shr.fir: Checks constant propagation of a signed right shift
   whose operand is a node reference.
 - signed-sub-wrap.fir: Checks signed subtraction across overflow boundaries,
