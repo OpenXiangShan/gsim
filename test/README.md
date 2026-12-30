@@ -3,6 +3,15 @@
 - Any `*.fir` file in this directory is auto-discovered by `make fir-tests` and by the GitHub CI `fir-regression` job.
 - A same-name `*.cpp` file is compiled with the generated model and run under
   AddressSanitizer and UndefinedBehaviorSanitizer.
+- async-reset.fir: Checks held asynchronous reset priority over enabled writes,
+  reassertion with writes disabled, and state after release for zero and nonzero
+  reset values. Every cycle is compared with a reference model and with
+  synchronous-reset twins of the same registers. Its flags limit supernodes to
+  one node, so a reset must also re-evaluate the pending register value.
+- async-reset-release.fir: Checks that a register with asynchronous reset leaves
+  reset on the same clock edge as one with synchronous reset.
+- async-reset-chain.fir: Checks reset timing when a register bit drives the
+  asynchronous reset of another register, as in a reset synchronizer.
 - An optional same-name `*.flags` file supplies additional GSIM generator flags
   for that case; changing it invalidates the test result.
 - array-narrowing.fir: Checks element-width truncation on two-dimensional
