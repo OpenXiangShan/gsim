@@ -213,7 +213,7 @@ void graph::when2mux() {
 }
 
 void graph::mergeResetAll() {
-  std::map<Node*, std::pair<SuperNode*, SuperNode*>> resetSuper; // node as uint / async reset
+  std::set<Node*> resetSources;
   for (Node* reg : regsrc) {
     if (reg->reset != UINTRESET && reg->reset != ASYRESET) continue;
     std::set<Node*> prev;
@@ -225,6 +225,19 @@ void graph::mergeResetAll() {
     }
     if (prev.size() != 1) reg->display();
     Assert(prev.size() == 1, "multiple prevReset %s", reg->name.c_str());
+    resetSources.insert(*prev.begin());
+  }
+
+  std::map<Node*, std::pair<SuperNode*, SuperNode*>> resetSuper; // node as uint / async reset
+  for (Node* reg : regsrc) {
+    if (reg->reset != UINTRESET && reg->reset != ASYRESET) continue;
+    std::set<Node*> prev;
+    if (reg->resetTree->getRoot()->opType == OP_RESET) {
+      getENodeRelyNodes(reg->resetTree->getRoot()->getChild(0), prev);
+    } else {
+      Panic();
+      reg->resetTree->getRelyNodes(prev);
+    }
     Node* prevNode = *prev.begin();
     SuperNode* uintSuper, *asyncSuper;
     if (resetSuper.find(prevNode) == resetSuper.end()) {
@@ -237,11 +250,17 @@ void graph::mergeResetAll() {
     } else {
       std::tie(uintSuper, asyncSuper) = resetSuper[prevNode];
     }
-    Node* resetReg = reg->dup(NODE_REG_RESET, reg->name);
-    resetReg->regNext = reg;
-    resetReg->assignTree.push_back(new ExpTree(reg->resetTree->getRoot(), resetReg));
-    if (reg->reset == ASYRESET) asyncSuper->add_member(resetReg);
-    else uintSuper->add_member(resetReg);
+    // Stage sync reset writes to reset-driving registers via $NEXT so later
+    // synchronous resets on the same edge still sample their pre-edge value.
+    bool deferRegWrite = (reg->reset == UINTRESET && resetSources.count(reg) &&
+                          reg->getDst()->status == VALID_NODE);
+    if (!deferRegWrite) {
+      Node* resetReg = reg->dup(NODE_REG_RESET, reg->name);
+      resetReg->regNext = reg;
+      resetReg->assignTree.push_back(new ExpTree(reg->resetTree->getRoot(), resetReg));
+      if (reg->reset == ASYRESET) asyncSuper->add_member(resetReg);
+      else uintSuper->add_member(resetReg);
+    }
 
     if (reg->getDst()->status == VALID_NODE) {
       Node* resetRegDst = reg->dup(NODE_REG_RESET, reg->getDst()->name);

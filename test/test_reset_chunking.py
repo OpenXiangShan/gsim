@@ -216,7 +216,7 @@ class ResetChunkingTest(unittest.TestCase):
             for i in range(register_count):
                 harness.append(f"  dut.r{i} = 0xaaaa; dut.r{i}$NEXT = 0xbbbb;")
             harness.append(f"  dut.subReset{reset_id}();")
-            harness.append('  if (dut.q != 0 || dut.q$NEXT != 0) { std::fprintf(stderr, "q not reset\\n"); return 1; }')
+            harness.append('  if (dut.q != 1 || dut.q$NEXT != 0) { std::fprintf(stderr, "q not staged for reset\\n"); return 1; }')
             harness.append(
                 f"  if (dut.r{last} != {last + 1} || dut.r{last}$NEXT != {last + 1}) {{"
                 f' std::fprintf(stderr, "final reg r{last} not reset: %u/%u\\n", dut.r{last}, dut.r{last}$NEXT); return 1; }}')

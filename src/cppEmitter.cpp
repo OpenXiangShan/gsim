@@ -867,10 +867,14 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     for (Node* next : node->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
-    if (node->type == NODE_REG_SRC && node->getDst() &&
-        node->getDst()->status == VALID_NODE && node->getDst()->super &&
-        node->getDst()->super->cppId >= 0) {
-      allNext.insert(node->getDst()->super->cppId);
+    if (node->type == NODE_REG_SRC) {
+      if (node->isReset() && node->super && node->super->cppId >= 0) {
+        allNext.insert(node->super->cppId);
+      }
+      if (node->getDst() && node->getDst()->status == VALID_NODE &&
+          node->getDst()->super && node->getDst()->super->cppId >= 0) {
+        allNext.insert(node->getDst()->super->cppId);
+      }
     }
   }
 

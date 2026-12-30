@@ -70,6 +70,10 @@
 - init-zero-state.fir: Checks that `init()` zeroes the full byte span between
   `_var_start` and `_var_end` across registers, `$NEXT` fields, and outputs.
 
+- chained-sync-reset.fir: Checks same-edge pre-reset sampling for chained
+  synchronous resets (`q1 -> q2 -> r`), constant-`$NEXT` reset drivers, and a
+  sync-reset register driving an `AsyncReset` via `$NEXT` staging.
+
 - array-alias-index.fir: Checks that array alias replacement traverses copied
   dynamic subscript expressions, including chained index aliases. The runtime
   compares same-cycle allocation and event updates against an independent model.
