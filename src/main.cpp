@@ -161,9 +161,7 @@ static void printUsage(const char* ProgName) {
 static char* parseCommandLine(int argc, char** argv) {
   if (argc <= 1) {
     printUsage(argv[0]);
-    std::cout.flush();
-    fflush(nullptr);
-    _exit(EXIT_SUCCESS); // avoid running atexit/destructors which crash in full-static
+    exit(EXIT_SUCCESS);
   }
 
   enum LongOptionIndex {
@@ -244,9 +242,7 @@ static char* parseCommandLine(int argc, char** argv) {
                   if (sscanf(optarg, "%d", &requested) != 1 || requested < 1) {
                     fprintf(stderr, "Error: --threads expects a positive number, got '%s'.\n", optarg);
                     printUsage(argv[0]);
-                    std::cout.flush();
-                    fflush(nullptr);
-                    _exit(EXIT_FAILURE);
+                    exit(EXIT_FAILURE);
                   }
                   globalConfig.NumThreads = capThreads(requested);
                   if (globalConfig.NumThreads != requested) {
@@ -259,9 +255,7 @@ static char* parseCommandLine(int argc, char** argv) {
                   if (explicitDot) {
                     fprintf(stderr, "Error: --dump-json and --dump-dot cannot be used together.\n");
                     printUsage(argv[0]);
-                    std::cout.flush();
-                    fflush(nullptr);
-                    _exit(EXIT_FAILURE);
+                    exit(EXIT_FAILURE);
                   }
                   globalConfig.EnableDumpGraph = true;
                   globalConfig.DumpGraphJson = true;
@@ -272,9 +266,7 @@ static char* parseCommandLine(int argc, char** argv) {
                   if (explicitJson) {
                     fprintf(stderr, "Error: --dump-json and --dump-dot cannot be used together.\n");
                     printUsage(argv[0]);
-                    std::cout.flush();
-                    fflush(nullptr);
-                    _exit(EXIT_FAILURE);
+                    exit(EXIT_FAILURE);
                   }
                   globalConfig.EnableDumpGraph = true;
                   globalConfig.DumpGraphDot = true;
@@ -312,7 +304,7 @@ static char* parseCommandLine(int argc, char** argv) {
                 case OPT_PARSE_ONLY:
                   globalConfig.ParseOnly = true;
                   break;
-                default: printUsage(argv[0]); std::cout.flush(); fflush(nullptr); _exit(EXIT_SUCCESS);
+                default: printUsage(argv[0]); exit(EXIT_SUCCESS);
               }
               break;
       case 1: return optarg; // InputFileName
@@ -323,15 +315,11 @@ static char* parseCommandLine(int argc, char** argv) {
         break;
       case 'v':
         printVersionDetail();
-        std::cout.flush();
-        fflush(nullptr);
-        _exit(EXIT_SUCCESS);
+        exit(EXIT_SUCCESS);
       case 'h':
       default: {
         printUsage(argv[0]);
-        std::cout.flush();
-        fflush(nullptr);
-        _exit(EXIT_SUCCESS);
+        exit(EXIT_SUCCESS);
       }
     }
   }
