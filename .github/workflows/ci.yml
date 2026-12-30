@@ -23,6 +23,8 @@ jobs:
           # Auto-discover and run all minimized FIR regression inputs in test/*.fir.
           # This currently includes the reproducer from issue #106.
           make FIR_TEST_TIMEOUT=2m fir-tests
+      - name: Run reset chunking regressions
+        run: python3 test/test_reset_chunking.py
 
   difftest:
     runs-on: ubuntu-24.04

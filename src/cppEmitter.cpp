@@ -798,63 +798,61 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
    * functions and the compiler does not optimize one enormous function.
    */
   std::vector<std::vector<InstInfo>> resetChunks;
-  bool chunksRunUnderReset = false;
-  std::vector<InstInfo> chunkSource;
-  if (super->insts.size() > RESET_PER_FUNC) {
+  std::string outerGuard;
+  std::vector<InstInfo> filteredInsts;
+  filteredInsts.reserve(super->insts.size());
+  /* Assignment markers are metadata used by normal evaluation emission;
+   * reset emission has always ignored them, so filter them before measuring
+   * reset size or checking whether a single guard wraps the whole body. */
+  for (const InstInfo& inst : super->insts) {
+    if (inst.infoType != SUPER_INFO_ASSIGN_BEG && inst.infoType != SUPER_INFO_ASSIGN_END) {
+      filteredInsts.push_back(inst);
+    }
+  }
+  if (filteredInsts.size() > RESET_PER_FUNC) {
     /* StmtTree normally emits the reset condition as one outer block.  Strip
      * that block before chunking so its independent statements become split
-     * points while the condition remains in subResetN(). */
-    const std::string resetGuard = format("if (%s) {", resetName.c_str());
-    if (super->insts.size() >= 2 &&
-        super->insts.front().infoType == SUPER_INFO_IF &&
-        super->insts.front().inst == resetGuard &&
-        super->insts.back().infoType == SUPER_INFO_DEDENT) {
+     * points while the condition remains verbatim in subResetN(). */
+    bool hasOuterGuard = false;
+    if (filteredInsts.size() >= 2 &&
+        filteredInsts.front().infoType == SUPER_INFO_IF &&
+        filteredInsts.back().infoType == SUPER_INFO_DEDENT) {
       // The first guard must enclose the entire stream, with no outer ELSE.
       // Sibling reset guards can also start with IF and end with DEDENT.
       int depth = 0;
-      for (size_t i = 0; i < super->insts.size(); i ++) {
-        SuperInfo type = super->insts[i].infoType;
+      for (size_t i = 0; i < filteredInsts.size(); i ++) {
+        SuperInfo type = filteredInsts[i].infoType;
         if (type == SUPER_INFO_IF) depth ++;
         else if (type == SUPER_INFO_ELSE && depth == 1) break;
         else if (type == SUPER_INFO_DEDENT && -- depth == 0) {
-          chunksRunUnderReset = i + 1 == super->insts.size();
+          hasOuterGuard = i + 1 == filteredInsts.size();
           break;
         }
       }
     }
-    if (chunksRunUnderReset) {
-      chunkSource.assign(super->insts.begin() + 1, super->insts.end() - 1);
-    } else {
-      chunkSource = super->insts;
-    }
-
-    /* Assignment markers are metadata used by normal evaluation emission;
-     * reset emission has always ignored them, so do not let them consume a
-     * chunk without contributing generated statements. */
-    chunkSource.erase(std::remove_if(chunkSource.begin(), chunkSource.end(),
-                                     [](const InstInfo& inst) {
-                                       return inst.infoType == SUPER_INFO_ASSIGN_BEG ||
-                                              inst.infoType == SUPER_INFO_ASSIGN_END;
-                                     }),
-                      chunkSource.end());
-
-    std::vector<InstInfo> chunk;
-    int blockDepth = 0;
-    for (const InstInfo& inst : chunkSource) {
-      chunk.push_back(inst);
-      if (inst.infoType == SUPER_INFO_IF) {
-        blockDepth ++;
-      } else if (inst.infoType == SUPER_INFO_DEDENT) {
-        Assert(blockDepth > 0, "invalid reset statement nesting in reset %d", resetId);
-        blockDepth --;
+    const size_t startIdx = hasOuterGuard ? 1 : 0;
+    const size_t endIdx = hasOuterGuard ? filteredInsts.size() - 1 : filteredInsts.size();
+    if (endIdx - startIdx > RESET_PER_FUNC) {
+      if (hasOuterGuard) outerGuard = filteredInsts.front().inst;
+      std::vector<InstInfo> chunk;
+      int blockDepth = 0;
+      for (size_t i = startIdx; i < endIdx; i ++) {
+        const InstInfo& inst = filteredInsts[i];
+        chunk.push_back(inst);
+        if (inst.infoType == SUPER_INFO_IF) {
+          blockDepth ++;
+        } else if (inst.infoType == SUPER_INFO_DEDENT) {
+          Assert(blockDepth > 0, "invalid reset statement nesting in reset %d", resetId);
+          blockDepth --;
+        }
+        if (blockDepth == 0 && chunk.size() >= RESET_PER_FUNC) {
+          resetChunks.push_back(std::move(chunk));
+          chunk.clear();
+        }
       }
-      if (blockDepth == 0 && chunk.size() >= RESET_PER_FUNC) {
-        resetChunks.push_back(std::move(chunk));
-        chunk.clear();
-      }
+      Assert(blockDepth == 0, "unterminated reset statement block in reset %d", resetId);
+      if (!chunk.empty()) resetChunks.push_back(std::move(chunk));
     }
-    Assert(blockDepth == 0, "unterminated reset statement block in reset %d", resetId);
-    if (!chunk.empty()) resetChunks.push_back(std::move(chunk));
   }
   resetChunkNum[resetId] = resetChunks.size();
 
@@ -910,11 +908,11 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
   if (resetChunks.empty()) {
     emitResetInsts(super->insts, indent);
   } else {
-    if (chunksRunUnderReset) emitBodyLock(indent ++, "if (%s) {\n", resetName.c_str());
+    if (!outerGuard.empty()) emitBodyLock(indent ++, "%s\n", outerGuard.c_str());
     for (size_t chunk = 0; chunk < resetChunks.size(); chunk ++) {
       emitBodyLock(indent, "subReset%dChunk%zu();\n", resetId, chunk);
     }
-    if (chunksRunUnderReset) emitBodyLock(--indent, "}\n");
+    if (!outerGuard.empty()) emitBodyLock(--indent, "}\n");
   }
   emitBodyLock(-- indent, "}\n");
 
