@@ -27,7 +27,6 @@
 FILE* sigFile = nullptr;
 #endif
 
-#define RESET_NAME(node) (node->name + "$RESET")
 #define emitFuncDecl(indent, ...) __emitSrc(indent, true, true, NULL, __VA_ARGS__)
 #define emitBodyLock(indent, ...) __emitSrc(indent, false, false, NULL, __VA_ARGS__)
 
@@ -513,15 +512,6 @@ void graph::genNodeDef(FILE* fp, Node* node) {
       for (int i = 0; i < dims; i ++) { emitBodyLock(-- indent, "}\n"); }
     }
   }
-
-  /* save reset registers */
-  if (node->isReset() && node->type == NODE_REG_SRC) {
-    Assert(!node->isArray() && node->width <= BASIC_WIDTH, "%s is treated as reset (isArray: %d width: %d)", node->name.c_str(), node->isArray(), node->width);
-    fprintf(fp, "%s %s;\n", widthUType(node->width).c_str(), RESET_NAME(node).c_str());
-    if (needInitMask) {
-      emitBodyLock(1, "%s = %s & %s;\n", RESET_NAME(node).c_str(), RESET_NAME(node).c_str(), bitMask(w).c_str());
-    }
-  }
 }
 
 void graph::activateNext(Node* node, std::set<int>& nextNodeId, std::string oldName, bool inStep, std::string flagName, int indent) {
@@ -545,7 +535,6 @@ void graph::activateNext(Node* node, std::set<int>& nextNodeId, std::string oldN
     }
   }
   if (inStep) {
-    if (node->isReset() && node->type == NODE_REG_SRC) emitBodyLock(indent, "%s = %s;\n", RESET_NAME(node).c_str(), newName(node).c_str());
     emitBodyLock(indent, "%s = %s;\n", node->name.c_str(), newName(node).c_str());
   }
   if (node->isAsyncReset()) {
@@ -794,13 +783,13 @@ int graph::genActivate() {
 
 void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
   const int resetId = resetFuncNum;
-  if (super2ResetId.find(super->resetNode) != super2ResetId.end()) {
+  if (super2ResetId.find(super->resetNode) == super2ResetId.end()) {
     super2ResetId[super->resetNode] = std::make_pair(-1, -1);
   }
   if (isUIntReset) super2ResetId[super->resetNode].first = resetId;
   else super2ResetId[super->resetNode].second = resetId;
   resetFuncNum ++;
-  std::string resetName = super->resetNode->type == NODE_REG_SRC ? RESET_NAME(super->resetNode).c_str() : super->resetNode->name.c_str();
+  const std::string& resetName = super->resetNode->name;
 
   /*
    * A reset body can contain tens of thousands of independent assignments.
@@ -880,6 +869,11 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     for (Node* next : node->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
     }
+    if (node->type == NODE_REG_SRC && node->getDst() &&
+        node->getDst()->status == VALID_NODE && node->getDst()->super &&
+        node->getDst()->super->cppId >= 0) {
+      allNext.insert(node->getDst()->super->cppId);
+    }
   }
 
   if (allNext.size() > 100) emitBodyLock(indent, "activateAll();\n");
@@ -958,13 +952,6 @@ void graph::genResetAll() {
 void graph::genStep(int subStepIdxMax) {
   emitFuncDecl(0, "void S%s::step() {\n", name.c_str());
   emitBodyLock(1, "resetAll();\n");
-  for (SuperNode* super : sortedSuper) {
-    for (Node* member : super->member) {
-      if (member->isReset() && member->type == NODE_REG_SRC) {
-        emitBodyLock(1, "%s = %s;\n", RESET_NAME(member).c_str(), member->name.c_str());
-      }
-    }
-  }
   for (int i = 0; i <= subStepIdxMax; i ++) {
     emitBodyLock(1, "subStep%d();\n", i);
   }

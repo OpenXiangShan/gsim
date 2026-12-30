@@ -51,6 +51,10 @@
   `depPrev` so constant-driven `AsyncReset` wires with register-dependency edges
   stay reachable during `splitArray()`.
 
+- reg-driven-reset.fir: Checks register-driven synchronous reset activation
+  without a 1-cycle `$RESET` shadow lag, and reset-only register-driven
+  `AsyncReset` activation when the driving register has no ordinary consumers.
+
 - fst-named-nodes.fir: Checks `--node-optimization-level=1` waveform recovery
   across named alias chains, DCE recovery over underscored intermediates,
   used-width preservation, scalar and wide (>64-bit) constants, split 256-bit

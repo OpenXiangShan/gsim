@@ -207,7 +207,7 @@ bool Node::anyNextActive() {
   return nextActiveId.size() != 0;
 }
 bool Node::needActivate() {
-  return nextNeedActivate.size() != 0;
+  return nextNeedActivate.size() != 0 || isAsyncReset();
 }
 
 void Node::updateActivate() {
