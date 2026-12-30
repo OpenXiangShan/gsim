@@ -74,6 +74,10 @@
   synchronous resets (`q1 -> q2 -> r`), constant-`$NEXT` reset drivers, and a
   sync-reset register driving an `AsyncReset` via `$NEXT` staging.
 
+- top-async-reset-reassert.fir: Checks reassertion and multi-cycle holding of a
+  top-level `AsyncReset` input driving both async and sync resets with constant
+  data.
+
 - array-alias-index.fir: Checks that array alias replacement traverses copied
   dynamic subscript expressions, including chained index aliases. The runtime
   compares same-cycle allocation and event updates against an independent model.

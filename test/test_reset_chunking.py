@@ -45,8 +45,7 @@ class ResetChunkingTest(unittest.TestCase):
             '#include "ResetChunks.h"', '#include <cstdio>',
             "int main() { SResetChunks dut; unsigned previous = 0;",
             "for (unsigned cycle = 0; cycle < 40; ++cycle) {",
-            ("const bool reset = cycle == 0 || cycle == 17 || cycle == 18;"
-             if reset_type == "UInt<1>" else "const bool reset = cycle == 0;"),
+            "const bool reset = cycle == 0 || cycle == 17 || cycle == 18;",
             "const unsigned data = cycle * 31 + 7;",
             "dut.set_clock(cycle & 1); dut.set_reset(reset); dut.set_data(data);",
             "dut.step();",
