@@ -301,7 +301,8 @@ NodeComponent* ENode::inferComponent(Node* n) {
       break;
     case OP_SHL:
       ret = childComp[0]->dup();
-      ret->addElementAll(new NodeElement("0", 16, values[0] - 1, 0));
+      /* fewer bits than the shift amount may be in use */
+      ret->addElementAll(new NodeElement("0", 16, MIN(values[0], width) - 1, 0));
       break;
     case OP_SHR:
       ret = childComp[0]->getbits(childComp[0]->width - 1, values[0], sign);
