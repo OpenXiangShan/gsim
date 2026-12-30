@@ -28,16 +28,16 @@ GSIM_ARCHIVES := $(DEPS)/lib/libgmp.a $(DEPS)/lib/libjemalloc.a
 GSIM_DEPS := mk/release.mk $(DEPS)/include/gmp.h $(DEPS)/include/jemalloc/jemalloc.h
 
 GMP_SRC := $(RELEASE_DIR)/gmp
-GMP_URL := https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+GMP_URL ?= https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
 GMP_SHA256 := a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
 JEMALLOC_SRC := $(RELEASE_DIR)/jemalloc
-JEMALLOC_URL := https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2
+JEMALLOC_URL ?= https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2
 JEMALLOC_SHA256 := 200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d
 
 define fetch-release-source
 	rm -rf $(1)
 	mkdir -p $(1) $(DEPS)/licenses
-	curl -fsSL --retry 4 $(2) -o $(1)/archive
+	curl -fsSL --retry 4 --retry-all-errors $(2) -o $(1)/archive
 	echo '$(3)  $(1)/archive' | sha256sum -c -
 	tar -C $(1) -xf $(1)/archive --strip-components=1
 endef
