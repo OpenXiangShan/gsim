@@ -222,7 +222,6 @@ class ResetChunkingTest(unittest.TestCase):
                 f' std::fprintf(stderr, "final reg r{last} not reset: %u/%u\\n", dut.r{last}, dut.r{last}$NEXT); return 1; }}')
             harness.extend([
                 "  SResetChunks live;",
-                "  live.q = 0; live.q$NEXT = 0;",
                 "  live.set_data(42);",
                 "  live.set_req(0); live.step();",
                 "  live.set_req(1); live.step();",

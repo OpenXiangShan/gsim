@@ -66,6 +66,9 @@
   for child module IO ports (including underscored ports) while verifying that
   eliminated internal signals are absent from the FST.
 
+- init-zero-state.fir: Checks that `init()` zeroes the full byte span between
+  `_var_start` and `_var_end` across registers, `$NEXT` fields, and outputs.
+
 - array-alias-index.fir: Checks that array alias replacement traverses copied
   dynamic subscript expressions, including chained index aliases. The runtime
   compares same-cycle allocation and event updates against an independent model.
