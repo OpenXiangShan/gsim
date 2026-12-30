@@ -44,12 +44,12 @@ static bool waveNodeAllowed(Node* node) {
     if (!widthLimit) return false;
     limit = limit ? std::min(limit, widthLimit) : widthLimit;
   }
-  if (!limit) return true;
   size_t count = 1;
   std::vector<int> dims(node->dimension);
   if (node->type == NODE_MEMORY) dims.push_back(node->depth);
   for (int dim : dims) {
     if (dim <= 0) return false; // Empty arrays have no waveform elements.
+    if (!limit) continue;
     size_t padded = upperPower2(dim);
     if (padded && count > limit / padded) {
       fprintf(stderr, "[gsim] skip waveform for %s: elements exceed limit %zu\n",
@@ -109,11 +109,24 @@ void graph::recordWaveConstant(Node* node) {
   } else recordWaveReplacement(node, constant);
 }
 
+static bool isWaveState(Node* node) {
+  switch (node->type) {
+    case NODE_INP:
+    case NODE_REG_SRC:
+    case NODE_MEMORY:
+    case NODE_READER:
+    case NODE_READWRITER:
+    case NODE_EXT_OUT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void graph::recordWaveExpression(Node* node) {
   if (waveReplacements.count(node) || !waveRequired.count(node)) return;
   // State has to survive unless another pass supplies an equivalent value.
-  Assert(node->type != NODE_REG_SRC && node->type != NODE_MEMORY && node->type != NODE_INP &&
-         node->type != NODE_EXT_OUT, "cannot reconstruct state %s", node->name.c_str());
+  Assert(!isWaveState(node), "cannot reconstruct state %s", node->name.c_str());
   Node* value = waveTemporary(node, format("gsimWaveValue%zu", waveValues.size()));
   waveValues.insert(value);
   for (ExpTree* tree : node->assignTree) {
@@ -157,15 +170,12 @@ void graph::updateWaveNodes() {
     Node* node = *pending.begin();
     pending.erase(pending.begin());
     if (!waveRequired.insert(node).second) continue;
-    switch (node->type) {
-      // Readers are sampled before writes in a simulation step. Their old
-      // value cannot in general be recovered from memory after the step.
-      case NODE_INP: case NODE_REG_SRC: case NODE_MEMORY: case NODE_READER: case NODE_EXT_OUT:
-        waveStateRoots.insert(node);
-        break;
-      default:
-        waveDependencies(node, pending);
-        break;
+    if (isWaveState(node)) {
+      // Sampled ports (readers/readwriters) and state cannot in general be
+      // recovered from memory after the step.
+      waveStateRoots.insert(node);
+    } else {
+      waveDependencies(node, pending);
     }
   }
 }

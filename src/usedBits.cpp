@@ -154,7 +154,7 @@ void graph::usedBits() {
   for (Node* out : output) checkNodes.push_back(out);
   for (Node* mem : memory) { // all memory input
     for (Node* port : mem->member) {
-      if (port->type == NODE_READER) checkNodes.push_back(port);
+      if (port->type == NODE_READER || port->type == NODE_READWRITER) checkNodes.push_back(port);
     }
   }
   // EXT/EXT_IN/EXT_OUT are externally visible interfaces and must retain full width

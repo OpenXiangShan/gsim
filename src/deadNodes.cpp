@@ -74,11 +74,11 @@ void graph::removeDeadNodes() {
       std::set<Node*> resetNodes;
       if (top->resetTree) top->resetTree->getRelyNodes(resetNodes);
       for (Node* node : resetNodes) add(node);
-    } else if (top->type == NODE_MEMORY || top->type == NODE_READER) {
-      Node* memory = top->type == NODE_MEMORY ? top : top->parent;
-      for (Node* port : memory->member) {
-        if (port->type == NODE_WRITER) add(port);
-        if (port->type == NODE_READWRITER) add(port);
+    } else if (top->type == NODE_READER || top->type == NODE_READWRITER) {
+      add(top->parent);
+    } else if (top->type == NODE_MEMORY) {
+      for (Node* port : top->member) {
+        if (port->type == NODE_WRITER || port->type == NODE_READWRITER) add(port);
       }
     }
   }
