@@ -46,6 +46,10 @@
   Before the fix, the model computes correctly but both FST signals are missing.
   Run it with `make run-fir-test FIR_TEST=fst-activation-fields`.
 
+- async-reset-constant.fir: Regression for `supersrc` using `prev` rather than
+  `depPrev` so constant-driven `AsyncReset` wires with register-dependency edges
+  stay reachable during `splitArray()`.
+
 - array-alias-index.fir: Checks that array alias replacement traverses copied
   dynamic subscript expressions, including chained index aliases. The runtime
   compares same-cycle allocation and event updates against an independent model.

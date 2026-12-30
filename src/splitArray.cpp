@@ -475,7 +475,7 @@ void graph::splitArrayNode(Node* node) {
   node->clear_relation();
   for (Node* member : arrayMember) member->constructSuperConnect();
   for (Node* member : arrayMember) {
-    if (member->super->depPrev.size() == 0) supersrc.push_back(member->super);
+    if (member->super->prev.size() == 0) supersrc.push_back(member->super);
   }
 }
 

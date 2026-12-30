@@ -88,6 +88,7 @@ class graph {
   std::set<Node*> halfConstantArray;
   std::vector<Node*> specialNodes;
   /* used before toposort */
+  // Sources of prev/next connectivity; topoSort filters depPrev separately.
   std::vector<SuperNode*> supersrc;
   /* used after toposort */
   std::vector<SuperNode*> sortedSuper;
