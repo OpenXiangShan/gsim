@@ -880,6 +880,7 @@ void graph::splitNodes() {
 
   // Record concatenations before the original nodes leave sortedSuper.
   if (globalConfig.TraceFst) for (const auto& [node, parts] : splittedNodesSet) {
+    if (!waveRequired.count(node)) continue;
     ENode* value = nullptr;
     for (Node* part : parts) { // most significant segment first
       ENode* leaf = new ENode(part);

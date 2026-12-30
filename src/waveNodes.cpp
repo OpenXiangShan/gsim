@@ -85,7 +85,7 @@ void graph::initWaveNodes() {
 }
 
 void graph::recordWaveReplacement(Node* node, ENode* replacement) {
-  if (waveNodes.empty() || !replacement || waveReplacements.count(node)) return;
+  if (!waveRequired.count(node) || !replacement || waveReplacements.count(node)) return;
   ENode* value = replacement->dup();
   if (value->width < 0 && value->getNode()) {
     value->setWidth(value->getNode()->width, value->getNode()->sign);
@@ -95,7 +95,7 @@ void graph::recordWaveReplacement(Node* node, ENode* replacement) {
 }
 
 void graph::recordWaveConstant(Node* node) {
-  if (waveNodes.empty() || !node->computeInfo) return;
+  if (!waveRequired.count(node) || !node->computeInfo || waveReplacements.count(node)) return;
   char* text = mpz_get_str(nullptr, 10, node->computeInfo->consVal);
   ENode* constant = allocIntEnode(node->width, text, node->sign);
   free(text);
@@ -123,10 +123,7 @@ static bool isWaveState(Node* node) {
   }
 }
 
-void graph::recordWaveExpression(Node* node) {
-  if (waveReplacements.count(node) || !waveRequired.count(node)) return;
-  // State has to survive unless another pass supplies an equivalent value.
-  Assert(!isWaveState(node), "cannot reconstruct state %s", node->name.c_str());
+Node* graph::makeWaveExpression(Node* node) {
   Node* value = waveTemporary(node, format("gsimWaveValue%zu", waveValues.size()));
   waveValues.insert(value);
   for (ExpTree* tree : node->assignTree) {
@@ -138,7 +135,14 @@ void graph::recordWaveExpression(Node* node) {
     });
     value->assignTree.push_back(copy);
   }
-  recordWaveReplacement(node, new ENode(value));
+  return value;
+}
+
+void graph::recordWaveExpression(Node* node) {
+  if (waveReplacements.count(node) || !waveRequired.count(node)) return;
+  // State has to survive unless another pass supplies an equivalent value.
+  Assert(!isWaveState(node), "cannot reconstruct state %s", node->name.c_str());
+  recordWaveReplacement(node, new ENode(makeWaveExpression(node)));
 }
 
 void graph::updateWaveNodes() {
@@ -180,22 +184,37 @@ void graph::updateWaveNodes() {
   }
 }
 
-void graph::prepareWaveNodes() {
-  updateWaveNodes();
-  // A local runtime value cannot be read from a dump function. Recompute it there.
-  for (Node* node : waveRequired) {
-    if (!waveValues.count(node) && (node->isLocal() || node->type == NODE_WRITER ||
-        node->type == NODE_REG_RESET)) recordWaveExpression(node);
-  }
-  updateWaveNodes();
-  std::set<Node*> runtime;
-  for (SuperNode* super : sortedSuper) {
-    runtime.insert(super->member.begin(), super->member.end());
-  }
-  runtime.insert(memory.begin(), memory.end());
-  for (Node* node : waveRequired) {
-    if (waveValues.count(node)) continue;
-    Assert(runtime.count(node), "waveform dependency %s is absent from sortedSuper", node->name.c_str());
+void graph::prepareWaveNodes(const std::vector<ExpTree*>& retainedTrees,
+                             const std::set<Node*>& runtimeFields) {
+  if (retainedTrees.empty()) return;
+  Assert(waveReplacements.empty(), "unapplied waveform replacements before emission");
+  std::map<Node*, Node*> resolved;
+  std::vector<ExpTree*> pending(retainedTrees);
+  auto resolve = [&](Node* node) -> Node* {
+    if (runtimeFields.count(node)) return node;
+    auto [it, inserted] = resolved.emplace(node, node);
+    if (!inserted) return it->second;
+    if (!waveValues.count(node)) {
+      // A local runtime value cannot be read from a dump function. Recompute it there.
+      Assert(node->isLocal() || node->type == NODE_WRITER || node->type == NODE_REG_RESET,
+             "waveform dependency %s is not a runtime field", node->name.c_str());
+      it->second = makeWaveExpression(node);
+    }
+    for (ExpTree* tree : it->second->assignTree) pending.push_back(tree);
+    return it->second;
+  };
+  auto visitRef = [&](ENode* expr) {
+    if (Node* ref = expr->getNode()) expr->setNode(resolve(ref));
+    if (expr->opType == OP_READ_MEM) {
+      Assert(runtimeFields.count(expr->memoryNode),
+             "waveform memory %s is not a runtime field", expr->memoryNode->name.c_str());
+    }
+  };
+  while (!pending.empty()) {
+    ExpTree* tree = pending.back();
+    pending.pop_back();
+    visitWaveExpr({tree->getRoot()}, visitRef);
+    for (ENode* index : tree->getlval()->child) visitWaveExpr({index}, visitRef);
   }
 }
 

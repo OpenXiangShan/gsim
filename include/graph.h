@@ -46,7 +46,9 @@ class graph {
   void recordWaveExpression(Node* node);
   void recordWaveConstant(Node* node);
   void updateWaveNodes();
-  void prepareWaveNodes();
+  Node* makeWaveExpression(Node* node);
+  void prepareWaveNodes(const std::vector<ExpTree*>& retainedTrees,
+                        const std::set<Node*>& runtimeFields);
   void waveValueInstructions(const std::vector<Node*>& signals,
                              std::vector<InstInfo>& insts,
                              std::map<Node*, std::string>& access);
@@ -55,6 +57,8 @@ class graph {
   std::set<Node*> waveValues;
   std::set<Node*> waveRequired;
   std::set<Node*> waveStateRoots;
+  // Replacements apply once per batch (not transitively): targets must survive
+  // until the next updateWaveNodes() or already be pre-composed.
   std::map<Node*, ENode*> waveReplacements;
   void reconnectSuper();
   void reconnectAll();

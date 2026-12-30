@@ -1215,9 +1215,17 @@ void graph::cppEmitter() {
   fstOldValueOffsets.clear();
   if (globalConfig.TraceFst) {
     std::set<std::string> waveNames;
-    for (auto& [signal, tree] : waveNodes) waveNames.insert(signal->name);
+    std::vector<ExpTree*> retainedTrees;
+    retainedTrees.reserve(waveNodes.size());
+    for (auto& [signal, tree] : waveNodes) {
+      waveNames.insert(signal->name);
+      retainedTrees.push_back(tree);
+    }
+    std::set<Node*> runtimeFields;
     auto collectWaveNode = [&](Node* node) {
-      if (isTopField(node) && waveNames.insert(node->name).second) addWaveNode(node);
+      if (!isTopField(node)) return;
+      if (!retainedTrees.empty()) runtimeFields.insert(node);
+      if (waveNames.insert(node->name).second) addWaveNode(node);
     };
     for (SuperNode* super : sortedSuper) {
       if (super->superType == SUPER_VALID || super->superType == SUPER_ASYNC_RESET) {
@@ -1228,7 +1236,7 @@ void graph::cppEmitter() {
       }
     }
     for (Node* mem : memory) collectWaveNode(mem);
-    prepareWaveNodes();
+    prepareWaveNodes(retainedTrees, runtimeFields);
     for (auto& [signal, tree] : waveNodes) fstWaveNodes.push_back(signal);
     std::sort(fstWaveNodes.begin(), fstWaveNodes.end(), [](Node* a, Node* b) {
       return a->name < b->name;
