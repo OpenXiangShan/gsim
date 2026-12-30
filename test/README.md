@@ -49,7 +49,8 @@
 
 - async-reset-constant.fir: Regression for `supersrc` using `prev` rather than
   `depPrev` so constant-driven `AsyncReset` wires with register-dependency edges
-  stay reachable during `splitArray()`.
+  stay reachable during `splitArray()`, and for dropping proven-false register
+  resets before `mergeResetAll()`.
 
 - reg-driven-reset.fir: Checks register-driven synchronous reset activation
   without a 1-cycle `$RESET` shadow lag, and reset-only register-driven

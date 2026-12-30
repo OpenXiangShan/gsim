@@ -1309,8 +1309,16 @@ void graph::constantAnalysis() {
         member->assignTree.end()
       );
       if (member->resetTree) {
-        std::string resetTag = member->name + ".reset";
-        member->resetTree->removeConstant(resetTag.c_str());
+        ENode* resetRoot = member->resetTree->getRoot();
+        valInfo* condInfo = (resetRoot && resetRoot->opType == OP_RESET && resetRoot->getChild(0))
+            ? resetRoot->getChild(0)->computeConstant(member, false) : nullptr;
+        if (condInfo && condInfo->status == VAL_CONSTANT && mpz_sgn(condInfo->consVal) == 0) {
+          member->resetTree = nullptr;
+          member->reset = ZERO_RESET;
+        } else {
+          std::string resetTag = member->name + ".reset";
+          member->resetTree->removeConstant(resetTag.c_str());
+        }
       }
     }
   }
