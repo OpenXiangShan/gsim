@@ -1891,6 +1891,9 @@ std::string computeExtMod(SuperNode* super) {
     }
 
     if (arg->type == NODE_EXT_IN) {
+      Assert(arg->status == VALID_NODE || arg->status == CONSTANT_NODE,
+             "Input %s of ext module must be valid or constant (status=%d)",
+             arg->name.c_str(), arg->status);
       if (arg->isArray()) {
         for (size_t j = 0; j < arg->arrayEntryNum(); j ++) {
           if (j != 0) {

@@ -198,9 +198,10 @@ std::string strReplace(std::string s, std::string oldStr, std::string newStr) {
 }
 
 static bool isTopField(Node* node) {
-  if (node->width < 0) return false;
+  if (node->width < 0 || node->status != VALID_NODE) return false;
   if (node->type == NODE_SPECIAL) return false;
   if (node->type == NODE_REG_RESET) return false;
+  if (node->type == NODE_REG_DST && !node->regSplit) return false;
   if (node->type == NODE_WRITER) return false;
   return !node->isLocal();
 }
@@ -1400,9 +1401,6 @@ void graph::cppEmitter() {
     }
     if (super->superType == SUPER_EXTMOD) {
       for (size_t i = 1; i < super->member.size(); i ++) genNodeDef(header, super->member[i]);
-      if (!super->member.empty() && super->member[0]->type == NODE_EXT) {
-        for (Node* port : super->member[0]->member) genNodeDef(header, port);
-      }
     }
   }
   /* memory definition */
