@@ -75,7 +75,6 @@ static std::map<std::string, OPType> expr2Map = {
   {"rem", OP_REM},  {"lt", OP_LT},  {"leq", OP_LEQ},  {"gt", OP_GT},
   {"geq", OP_GEQ},  {"eq", OP_EQ},  {"neq", OP_NEQ},  {"dshl", OP_DSHL},
   {"dshr", OP_DSHR},  {"and", OP_AND},  {"or", OP_OR},  {"xor", OP_XOR},
-  {"cat", OP_CAT},
 };
 
 OPType str2op_expr2(std::string name) {

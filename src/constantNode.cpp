@@ -385,11 +385,15 @@ valInfo* ENode::consXor(bool isLvalue) {
 
 valInfo* ENode::consCat(bool isLvalue) {
   valInfo* ret = new valInfo(width, sign);
-  if ((ChildCons(0, status) == VAL_CONSTANT) && (ChildCons(1, status) == VAL_CONSTANT)) {
-    if (sign) TODO();
-    u_cat(ret->consVal, ChildCons(0, consVal), ChildCons(0, width), ChildCons(1, consVal), ChildCons(1, width));
-    ret->updateConsVal();
+  for (ENode* c : child) {
+    if (consEMap[c]->status != VAL_CONSTANT) return ret;
   }
+  int highWidth = 0;
+  for (ENode* c : child) {
+    u_cat(ret->consVal, ret->consVal, highWidth, consEMap[c]->consVal, c->width);
+    highWidth += c->width;
+  }
+  ret->updateConsVal();
   return ret;
 }
 

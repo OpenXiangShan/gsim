@@ -18,6 +18,7 @@ static std::map<PNodeType, const char*> pname = {
   {P_WRITER, "P_WRITER"},     {P_READWRITER, "P_READWRITER"},   {P_RUW, "P_RUW"},                     {P_RLATENCT, "P_RLATENCT"},
   {P_WLATENCT, "P_WLATENCT"}, {P_DATATYPE, "P_DATATYPE"},       {P_DEPTH, "P_DEPTH"},                 {P_REF, "P_REF"},
   {P_REF_DOT, "P_REF_DOT"},   {P_REF_IDX_INT, "P_REF_IDX_INT"}, {P_REF_IDX_EXPR, "P_REF_IDX_EXPR"},   {P_2EXPR, "P_2EXPR"},
+  {P_CAT, "P_CAT"},
   {P_1EXPR, "P_1EXPR"},       {P_1EXPR1INT, "P_1EXPR1INT"},     {P_1EXPR2INT, "P_1EXPR2INT"},         {P_FIELD, "P_FIELD"},
   {P_AG_ARRAY, "P_AG_ARRAY"}, {P_FLIP_FIELD, "P_FLIP_FIELD"},   {P_AG_FIELDS, "P_AG_FIELDS"},         {P_Clock, "P_Clock"},
   {P_ASYRESET, "P_ASYRESET"}, {P_INT_TYPE, "P_INT_TYPE"},       {P_EXPR_INT_NOINIT, "P_EXPR_INT_NOINIT"}, {P_EXPR_INT_INIT, "P_EXPR_INT_INIT"},

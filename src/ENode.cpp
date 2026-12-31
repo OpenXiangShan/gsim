@@ -28,8 +28,7 @@ void ENode::usedBitWithFixRoot(int rootWidth) {
       childBits.push_back(Child(1, width));
       break;
     case OP_CAT:
-      childBits.push_back(MAX(rootWidth - Child(1, width), 0));
-      childBits.push_back(MIN(Child(1, width), rootWidth));
+      childBits = catChildBits(rootWidth);
       break;
     case OP_CVT:
       childBits.push_back(Child(0, sign) ? rootWidth : rootWidth - 1);
@@ -188,13 +187,33 @@ void ExpTree::updateWithNewWidth() {
           top->values[0] = top->width;
           Assert(top->width >= top->getChild(0)->width, "invalid sext %p width %d childWidth %d", top, top->width, top->getChild(0)->width);
           break;
-        case OP_CAT:
-          if (top->width == top->getChild(1)->width) {
+        case OP_CAT: {
+          // A named cat can be entirely discarded by a downstream slice.
+          if (top->width == 0) {
             remove = true;
-            newChild = top->getChild(1);
+            newChild = allocIntEnode(0, "0");
+            break;
           }
-          Assert(top->width >= top->getChild(1)->width, "invalid cat");
+          auto& operands = top->child;
+          operands.erase(std::remove_if(operands.begin(), operands.end(),
+                                        [](ENode* c) { return c->width == 0; }), operands.end());
+          Assert(!operands.empty(), "invalid cat");
+          // Concatenate the logical bits of signed operands without sign extension.
+          for (ENode*& c : operands) {
+            if (!c->sign) continue;
+            ENode* bits = new ENode(OP_BITS);
+            bits->width = c->width;
+            bits->addVal(c->width - 1);
+            bits->addVal(0);
+            bits->addChild(c);
+            c = bits;
+          }
+          if (operands.size() == 1) {
+            remove = true;
+            newChild = operands[0];
+          }
           break;
+        }
         case OP_TAIL:
         case OP_HEAD:
           if (top->width == top->getChild(0)->width) {

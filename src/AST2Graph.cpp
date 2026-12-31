@@ -429,6 +429,28 @@ ASTExpTree* visit2Expr(graph* g, PNode* expr) {
 
   return ret;
 }
+
+ASTExpTree* visitCat(graph* g, PNode* expr) {
+  TYPE_CHECK(expr, 2, INT32_MAX, P_CAT);
+  ASTExpTree* ret = new ASTExpTree(false);
+  ret->setOp(OP_CAT);
+  auto& operands = ret->getExpRoot()->child;
+  operands.reserve(expr->child.size());
+  for (PNode* arg : expr->child) {
+    ASTExpTree* tree = visitExpr(g, arg);
+    ENode* root = tree->getExpRoot();
+    if (root->opType == OP_CAT) {
+      if (operands.empty()) operands.swap(root->child);
+      else operands.insert(operands.end(), root->child.begin(), root->child.end());
+      delete root;
+    } else {
+      operands.push_back(root);
+    }
+    delete tree;
+  }
+  return ret;
+}
+
 /*
 primop_1expr: E1OP expr ')' { $$ = newNode(P_1EXPR, synlineno(), $1, 1, $2); }
 */
@@ -501,6 +523,7 @@ ASTExpTree* visitExpr(graph* g, PNode* expr) {
     case P_REF: ret = visitReference(g, expr); break;
     case P_EXPR_MUX: ret = visitMux(g, expr); break;
     case P_2EXPR: ret = visit2Expr(g, expr); break;
+    case P_CAT: ret = visitCat(g, expr); break;
     case P_1EXPR: ret = visit1Expr(g, expr); break;
     case P_1EXPR1INT: ret = visit1Expr1Int(g, expr); break;
     case P_1EXPR2INT: ret = visit1Expr2Int(g, expr); break;

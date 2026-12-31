@@ -13,6 +13,15 @@
 /* all nodes that may affect their previous ndoes*/
 static std::vector<Node*> checkNodes;
 
+std::vector<int> ENode::catChildBits(int bits) const {
+  std::vector<int> childBits(child.size());
+  for (int i = (int)child.size() - 1; i >= 0 && bits > 0; --i) {
+    childBits[i] = MIN(child[i]->width, bits);
+    bits -= childBits[i];
+  }
+  return childBits;
+}
+
 void ENode::passWidthToChild() {
   std::vector<int>childBits;
   if (nodePtr) {
@@ -48,8 +57,7 @@ void ENode::passWidthToChild() {
       childBits.push_back(Child(1, width));
       break;
     case OP_CAT:
-      childBits.push_back(MAX(usedBit - Child(1, width), 0));
-      childBits.push_back(MIN(Child(1, width), usedBit));      
+      childBits = catChildBits(usedBit);
       break;
     case OP_CVT:
       childBits.push_back(usedBit);
