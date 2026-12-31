@@ -188,13 +188,6 @@ bool compMergable(NodeElement* ele1, NodeElement* ele2) {
   else return true;
 }
 
-NodeComponent* merge2(NodeComponent* comp1, NodeComponent* comp2) {
-  NodeComponent* ret = new NodeComponent();
-  ret->merge(comp1->dup());
-  ret->merge(comp2->dup());
-  return ret;
-}
-
 bool enodeNeedReplace(ENode* enode, NodeComponent* comp) {
   if (!comp->fullValid()) return false;
   if (comp->elements.size() == 1) {
@@ -282,8 +275,9 @@ NodeComponent* ENode::inferComponent(Node* n) {
     case OP_BITS:
       ret = childComp[0]->getbits(values[0], values[1]);
       break;
-    case OP_CAT: 
-      ret = merge2(childComp[0], childComp[1]);
+    case OP_CAT:
+      ret = new NodeComponent();
+      for (NodeComponent* comp : childComp) ret->merge(comp->dup());
       break;
     case OP_INT: {
       std::string str;
@@ -301,7 +295,7 @@ NodeComponent* ENode::inferComponent(Node* n) {
       break;
     case OP_SHL:
       ret = childComp[0]->dup();
-      ret->addElementAll(new NodeElement("0", 16, values[0] - 1, 0));
+      if (values[0]) ret->addElementAll(new NodeElement("0", 16, values[0] - 1, 0));
       break;
     case OP_SHR:
       ret = childComp[0]->getbits(childComp[0]->width - 1, values[0], sign);
@@ -550,20 +544,30 @@ ExpTree* dupTreeWithBits(ExpTree* tree, int _hi, int _lo) {
         case OP_RESET:
           if (top->getChild(1)) s.push(std::make_tuple(top->getChild(1), top, 1, hi, lo));
           break;
-        case OP_CAT:
-          if (lo >= top->getChild(1)->width) {
-            if (parent) parent->child[idx] = top->getChild(0);
-            else rvalue = top->getChild(0);
-            s.push(std::make_tuple(top->getChild(0), parent, idx, hi - top->getChild(1)->width, lo - top->getChild(1)->width));
-          } else if (hi < top->getChild(1)->width) {
-            if (parent) parent->child[idx] = top->getChild(1);
-            else rvalue = top->getChild(1);
-            s.push(std::make_tuple(top->getChild(1), parent, idx, hi, lo));
-          } else {
-            s.push(std::make_tuple(top->getChild(0), top, 0, hi - top->getChild(1)->width, 0));
-            s.push(std::make_tuple(top->getChild(1), top, 1, top->getChild(1)->width - 1, lo));
+        case OP_CAT: {
+          int segLo = top->width;
+          int kept = 0;
+          for (ENode* c : top->child) {
+            // Each operand occupies [segLo, segHi) in the original cat.
+            int segHi = segLo;
+            segLo -= c->width;
+            if (hi < segLo) continue;
+            if (lo >= segHi) break;
+            if (hi < segHi && lo >= segLo) {
+              if (parent) parent->child[idx] = c;
+              else rvalue = c;
+              s.emplace(c, parent, idx, hi - segLo, lo - segLo);
+              break;
+            }
+            top->child[kept] = c;
+            s.emplace(c, top, kept++, MIN(hi, segHi - 1) - segLo, MAX(lo, segLo) - segLo);
+          }
+          if (kept) {
+            top->child.resize(kept);
+            top->width = hi - lo + 1;
           }
           break;
+        }
         case OP_PAD:
           Assert(hi < top->width, "invalid bits %p [%d, %d]", top, hi, lo);
           if (lo >= top->getChild(0)->width) {
@@ -592,10 +596,10 @@ ExpTree* dupTreeWithBits(ExpTree* tree, int _hi, int _lo) {
           } else if (top->values[0] <= lo) {
             if (parent) parent->child[idx] = top->getChild(0);
             else rvalue = top->getChild(0);
-            s.push(std::make_tuple(top->getChild(0), parent, 0, hi - top->values[0], lo - top->values[0]));
+            s.emplace(top->getChild(0), parent, idx, hi - top->values[0], lo - top->values[0]);
           } else {
-            top->values[0] = top->values[0] - lo;
-            s.push(std::make_tuple(top->getChild(0), top, 0, hi - top->values[0], 0));
+            s.emplace(top->getChild(0), top, 0, hi - top->values[0], 0);
+            top->values[0] -= lo;
           }
           break;
         case OP_BITS:
@@ -670,61 +674,30 @@ ExpTree* dupTreeWithBits(ExpTree* tree, int _hi, int _lo) {
 }
 
 ENode* constructRootFromComponent(NodeComponent* comp) {
-  int hiBit = comp->width - 1;
-  ENode* newRoot = nullptr;
-  for (NodeElement* element : comp->directElements) {
-    ENode* enode;
-    if (element->eleType == ELE_NODE) {
-      enode = new ENode(element->node);
-      enode->width = element->node->width;
-      int validHi = enode->width - 1;
-      int validLo = 0;
-      if (hiBit > element->hi) {
-        validHi += hiBit - element->hi;
-        validLo += hiBit - element->hi;
-        ENode* lshift = new ENode(OP_SHL);
-        lshift->addVal(hiBit - element->hi);
-        lshift->addChild(enode);
-        lshift->width = validHi + 1;
-        enode = lshift;
-      } else if (hiBit < element->hi) {
-        validHi -= element->hi - hiBit;
-        validLo = 0;
-        ENode* rshift = new ENode(OP_SHR);
-        rshift->addVal(element->hi - hiBit);
-        rshift->addChild(enode);
-        rshift->width = validHi + 1;
-        enode = rshift;
-      }
-
-      if ((validHi - validLo) > (element->hi - element->lo) || validHi > hiBit) {
-        ENode* bits = new ENode(OP_BITS_NOSHIFT);
-        bits->addChild(enode);
-        bits->addVal(hiBit);
-        bits->addVal(hiBit - (element->hi - element->lo));
-        bits->width = hiBit + 1;
-        enode = bits;
-      }
-    } else {
-      mpz_t realVal;
-      mpz_init(realVal);
-      if (hiBit > element->hi) mpz_mul_2exp(realVal, element->val, hiBit - element->hi);
-      else if (hiBit < element->hi) mpz_tdiv_q_2exp(realVal, element->val, element->hi - hiBit);
-      else mpz_set(realVal, element->val);
-
-      enode = allocIntEnode(hiBit + 1, mpz_get_str(nullptr, 10, realVal));
-
+  auto extract = [](NodeElement* element) {
+    int width = element->hi - element->lo + 1;
+    if (element->eleType == ELE_INT) {
+      return allocIntEnode(width, mpzToString(element->val, 10), element->sign);
     }
-    if (newRoot) {
-      ENode* orNode = new ENode(OP_OR);
-      orNode->addChild(newRoot);
-      orNode->addChild(enode);
-      orNode->width = MAX(newRoot->width, enode->width);
-      newRoot = orNode;
-    } else newRoot = enode;
-    hiBit -= element->hi - element->lo + 1;
-  }
-  return newRoot;
+    ENode* leaf = new ENode(element->node);
+    leaf->setWidth(element->node->width, element->node->sign);
+    if (width == leaf->width) return leaf;
+    ENode* bits = new ENode(OP_BITS);
+    bits->addChild(leaf);
+    bits->addVal(element->hi);
+    bits->addVal(element->lo);
+    bits->width = width;
+    return bits;
+  };
+
+  // Runtime consumers of a split node also need a flat, MSB-first cat.
+  const auto& parts = comp->directElements;
+  if (parts.size() == 1) return extract(parts[0]);
+  ENode* cat = new ENode(OP_CAT);
+  cat->width = comp->width;
+  cat->child.reserve(parts.size());
+  for (NodeElement* part : parts) cat->addChild(extract(part));
+  return cat;
 }
 
 void ExpTree::updateWithSplittedNode() {
@@ -876,6 +849,24 @@ void graph::splitNodes() {
   for (Node* node : allSplittedNodes) {
     for (ExpTree* tree : node->assignTree) tree->updateWithSplittedNode();
     if (node->resetTree) node->resetTree->updateWithSplittedNode();
+  }
+
+  // Record concatenations before the original nodes leave sortedSuper.
+  if (globalConfig.TraceFst) for (const auto& [node, parts] : splittedNodesSet) {
+    if (!waveRequired.count(node)) continue;
+    if (parts.size() == 1) {
+      recordWaveReplacement(node, new ENode(parts[0]));
+      continue;
+    }
+    ENode* value = new ENode(OP_CAT);
+    value->setWidth(node->width, false);
+    value->child.reserve(parts.size());
+    for (Node* part : parts) { // most significant segment first
+      ENode* leaf = new ENode(part);
+      leaf->setWidth(part->width, part->sign);
+      value->addChild(leaf);
+    }
+    recordWaveReplacement(node, value);
   }
 
 /* update superNodes, replace reg by splitted regs */

@@ -53,8 +53,7 @@ std::string legalCppCons(std::string str) {
 }
 
 static std::string getConsStr(mpz_t& val) {
-  std::string str = mpz_get_str(NULL, 16, val);
-  return legalCppCons(str);
+  return legalCppCons(mpzToString(val, 16));
 }
 bool allOnes(mpz_t& val, int width) {
   mpz_t tmp;
@@ -143,7 +142,11 @@ static std::string arrayCopy(std::string lvalue, Node* node, valInfo* rinfo, int
   std::string ret;
   int num = 1;
   if (dimIdx < 0) dimIdx = countArrayIndex(lvalue);
-  for (size_t i = dimIdx; i < node->dimension.size(); i ++) num *= node->dimension[i];
+  for (size_t i = dimIdx; i < node->dimension.size(); i ++) {
+    // An empty subarray has no assignments and no first constant member.
+    if (node->dimension[i] == 0) return ret;
+    num *= node->dimension[i];
+  }
   if (rinfo->status == VAL_CONSTANT) {
     ret = constantAssign(lvalue, dimIdx, node, rinfo);
   } else if (memberValid(rinfo, num)) {
@@ -864,49 +867,86 @@ valInfo* ENode::instsXor(Node* node, std::string lvalue, bool isRoot) {
 
 valInfo* ENode::instsCat(Node* node, std::string lvalue, bool isRoot) {
   valInfo* ret = computeInfo;
+  mpz_t constant;
+  mpz_init(constant);
+  int constantWidth = 0;
+  auto appendConstant = [&](ENode* c) {
+    u_cat(constant, constant, constantWidth, c->computeInfo->consVal, c->width);
+    constantWidth += c->width;
+  };
 
-  bool isConstant = (ChildInfo(0, status) == VAL_CONSTANT) && (ChildInfo(1, status) == VAL_CONSTANT);
-
-  if (ChildInfo(0, status) == VAL_CONSTANT) {
-    for (valInfo* info : Child(1, computeInfo)->memberInfo) {
-      if (info && info->status == VAL_CONSTANT) {
-        valInfo* newMemberInfo = new valInfo(width, sign);
-        newMemberInfo->status = VAL_CONSTANT;
-        u_cat(newMemberInfo->consVal, ChildInfo(0, consVal), ChildInfo(0, width), info->consVal, info->width);
-        newMemberInfo->setConsStr();
-        ret->memberInfo.push_back(newMemberInfo);
-      } else {
-        ret->memberInfo.push_back(nullptr);
+  // Folding and known members need the full prefix, regardless of literal width.
+  valInfo* last = child.back()->computeInfo;
+  if ((last->status == VAL_CONSTANT || !last->memberInfo.empty()) &&
+      std::all_of(child.begin(), child.end() - 1, [](ENode* c) { return c->computeInfo->status == VAL_CONSTANT; })) {
+    for (size_t i = 0; i + 1 < child.size(); ++i) appendConstant(child[i]);
+    for (valInfo* member : last->memberInfo) {
+      valInfo* combined = nullptr;
+      if (member && member->status == VAL_CONSTANT) {
+        combined = new valInfo(width, false);
+        u_cat(combined->consVal, constant, constantWidth, member->consVal, member->width);
+        combined->setConsStr();
       }
+      ret->memberInfo.push_back(combined);
     }
+    if (last->status == VAL_CONSTANT) {
+      appendConstant(child.back());
+      mpz_swap(ret->consVal, constant);
+      mpz_clear(constant);
+      ret->setConsStr();
+      return ret;
+    }
+    mpz_set_ui(constant, 0);
+    constantWidth = 0;
   }
 
-  if (isConstant) {
-    if (sign) TODO();
-    u_cat(ret->consVal, ChildInfo(0, consVal), ChildInfo(0, width), ChildInfo(1, consVal), ChildInfo(1, width));
-    ret->setConsStr();
-  } else {
-    std::string hi;
-    if (ChildInfo(0, status) == VAL_CONSTANT) {
-      mpz_t cons_hi;
-      mpz_init(cons_hi);
-      u_shl(cons_hi, ChildInfo(0, consVal), ChildInfo(0, width), ChildInfo(1, width));
-      if (Child(0, sign)) TODO();
-      if (mpz_sgn(cons_hi)) hi = getConsStr(cons_hi);
-    } else
-      hi = "(" + upperCast(width, ChildInfo(0, width), false) + ChildInfo(0, valStr) + shiftBits(Child(1, width), ShiftDir::Left) + ")";
-    if (hi.length() == 0) { // hi is zero
-      ret->valStr = upperCast(width, ChildInfo(1, width), ChildInfo(1, sign)) + ChildInfo(1, valStr);
-      ret->opNum = ChildInfo(1, opNum) + 1;
+  struct Piece {
+    int width;
+    std::string expr; // Empty for a run of constant zeros.
+  };
+  std::vector<Piece> pieces;
+  pieces.reserve(child.size());
+  auto flushConstant = [&]() {
+    if (!constantWidth) return;
+    pieces.push_back({constantWidth, mpz_sgn(constant) ? getConsStr(constant) : ""});
+    mpz_set_ui(constant, 0);
+    constantWidth = 0;
+  };
+
+  // Native C++ integer literals stop at 64 bits. Merging past that or across
+  // wide zero runs just forces UINT_CONCAT expansion.
+  for (ENode* c : child) {
+    valInfo* info = c->computeInfo;
+    if (info->status != VAL_CONSTANT) {
+      flushConstant();
+      pieces.push_back({c->width, info->valStr});
+      ret->opNum += info->opNum;
+    } else if (!mpz_sgn(info->consVal)) {
+      if (mpz_sgn(constant)) flushConstant();
+      constantWidth += c->width;
     } else {
-      if (ChildInfo(1, status) == VAL_CONSTANT && mpz_sgn(ChildInfo(1, consVal)) == 0) {
-        ret->valStr = hi;
-      } else {
-        ret->valStr = format("(%s | %s%s)", hi.c_str(), Cast(Child(1, width), false).c_str(), ChildInfo(1, valStr).c_str());
-      }
-      ret->opNum = ChildInfo(0, opNum) + ChildInfo(1, opNum) + 1;
+      if (!mpz_sgn(constant) || constantWidth + c->width > 64) flushConstant();
+      if (c->width > 64) pieces.push_back({c->width, info->valStr});
+      else appendConstant(c);
     }
   }
+  flushConstant();
+  mpz_clear(constant);
+
+  auto emit = [&](auto&& self, size_t begin, size_t end) -> Piece {
+    if (end - begin == 1) return std::move(pieces[begin]);
+    size_t mid = (begin + end) / 2;
+    Piece hi = self(self, begin, mid);
+    Piece lo = self(self, mid, end);
+    int total = hi.width + lo.width;
+    if (hi.expr.empty()) return {total, upperCast(total, lo.width, false) + lo.expr};
+    // Widen before shifting, keeping even a wide constant's literal unshifted.
+    std::string shifted = "(" + Cast(total, false) + hi.expr + shiftBits(lo.width, ShiftDir::Left) + ")";
+    if (lo.expr.empty()) return {total, std::move(shifted)};
+    return {total, "(" + shifted + " | " + Cast(lo.width, false) + lo.expr + ")"};
+  };
+  ret->valStr = emit(emit, 0, pieces.size()).expr;
+  ret->opNum += (int)pieces.size() - 1;
   return ret;
 }
 
@@ -1887,6 +1927,9 @@ std::string computeExtMod(SuperNode* super) {
     }
 
     if (arg->type == NODE_EXT_IN) {
+      Assert(arg->status == VALID_NODE || arg->status == CONSTANT_NODE,
+             "Input %s of ext module must be valid or constant (status=%d)",
+             arg->name.c_str(), arg->status);
       if (arg->isArray()) {
         for (size_t j = 0; j < arg->arrayEntryNum(); j ++) {
           if (j != 0) {

@@ -385,11 +385,15 @@ valInfo* ENode::consXor(bool isLvalue) {
 
 valInfo* ENode::consCat(bool isLvalue) {
   valInfo* ret = new valInfo(width, sign);
-  if ((ChildCons(0, status) == VAL_CONSTANT) && (ChildCons(1, status) == VAL_CONSTANT)) {
-    if (sign) TODO();
-    u_cat(ret->consVal, ChildCons(0, consVal), ChildCons(0, width), ChildCons(1, consVal), ChildCons(1, width));
-    ret->updateConsVal();
+  for (ENode* c : child) {
+    if (consEMap[c]->status != VAL_CONSTANT) return ret;
   }
+  int highWidth = 0;
+  for (ENode* c : child) {
+    u_cat(ret->consVal, ret->consVal, highWidth, consEMap[c]->consVal, c->width);
+    highWidth += c->width;
+  }
+  ret->updateConsVal();
   return ret;
 }
 
@@ -938,8 +942,8 @@ void graph::constantMemory() {
             setNodeCons(port, mpz_get_str(NULL, 16, val));
           } else TODO();
         }
-        mem->status = CONSTANT_NODE;
-        setNodeCons(mem, mpz_get_str(NULL, 16, val));
+        mem->computeInfo = setNodeCons(mem, mpz_get_str(NULL, 16, val));
+        recordWaveConstant(mem);
       }
     }
     if (recomputeQueue.empty()) break;
@@ -1242,6 +1246,7 @@ void graph::constantAnalysis() {
         consNum ++;
         member->computeInfo = consMap[member];
         member->computeInfo->updateConsVal();
+        recordWaveConstant(member);
       }
     }
   }
@@ -1308,8 +1313,16 @@ void graph::constantAnalysis() {
         member->assignTree.end()
       );
       if (member->resetTree) {
-        std::string resetTag = member->name + ".reset";
-        member->resetTree->removeConstant(resetTag.c_str());
+        ENode* resetRoot = member->resetTree->getRoot();
+        valInfo* condInfo = (resetRoot && resetRoot->opType == OP_RESET && resetRoot->getChild(0))
+            ? resetRoot->getChild(0)->computeConstant(member, false) : nullptr;
+        if (condInfo && condInfo->status == VAL_CONSTANT && mpz_sgn(condInfo->consVal) == 0) {
+          member->resetTree = nullptr;
+          member->reset = ZERO_RESET;
+        } else {
+          std::string resetTag = member->name + ".reset";
+          member->resetTree->removeConstant(resetTag.c_str());
+        }
       }
     }
   }
@@ -1336,6 +1349,10 @@ void graph::constantAnalysis() {
   regsrc.erase(
     std::remove_if(regsrc.begin(), regsrc.end(), [](const Node* n){ return n->status == CONSTANT_NODE; }),
         regsrc.end()
+  );
+  memory.erase(
+    std::remove_if(memory.begin(), memory.end(), [](const Node* n){ return n->status == CONSTANT_NODE; }),
+    memory.end()
   );
 
   reconnectAll();

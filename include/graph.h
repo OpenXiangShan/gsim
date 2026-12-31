@@ -6,6 +6,7 @@
 #define GRAPH_H
 
 class graph {
+ private:
   FILE *srcFp;
   int srcFileIdx;
   int srcFileBytes;
@@ -39,6 +40,26 @@ class graph {
   int translateInst(InstInfo inst, int indent, std::string flagName);
   void genSuperEval(SuperNode* super, std::string flagName, int indent);
   void removeNodesNoConnect(NodeStatus status);
+  void initWaveNodes();
+  void addWaveNode(Node* node);
+  void recordWaveReplacement(Node* node, ENode* replacement);
+  void recordWaveExpression(Node* node);
+  void recordWaveConstant(Node* node);
+  void updateWaveNodes();
+  Node* makeWaveExpression(Node* node);
+  void prepareWaveNodes(const std::vector<ExpTree*>& retainedTrees,
+                        const std::set<Node*>& runtimeFields);
+  void waveValueInstructions(const std::vector<Node*>& signals,
+                             std::vector<InstInfo>& insts,
+                             std::map<Node*, std::string>& access);
+  bool waveNodesInitialized = false;
+  // Wave-only values form a shared expression DAG; they never enter sortedSuper.
+  std::set<Node*> waveValues;
+  std::set<Node*> waveRequired;
+  std::set<Node*> waveStateRoots;
+  // Replacements apply once per batch (not transitively): targets must survive
+  // until the next updateWaveNodes() or already be pre-composed.
+  std::map<Node*, ENode*> waveReplacements;
   void reconnectSuper();
   void reconnectAll();
   void resetAnalysis();
@@ -71,10 +92,13 @@ class graph {
   std::set<Node*> halfConstantArray;
   std::vector<Node*> specialNodes;
   /* used before toposort */
+  // Sources of prev/next connectivity; topoSort filters depPrev separately.
   std::vector<SuperNode*> supersrc;
   /* used after toposort */
   std::vector<SuperNode*> sortedSuper;
   std::vector<SuperNode*> allReset;
+  // Keys are immutable signal declarations; trees refer to runtime or wave-only values.
+  std::map<Node*, ExpTree*> waveNodes;
   std::vector<std::string> extDecl;
   std::string name;
   int nodeNum = 0;

@@ -142,6 +142,7 @@ Node* Node::dup(NodeType _type, std::string _name) {
   duplicate->width = width;
   duplicate->sign = sign;
   duplicate->isClock = isClock;
+  duplicate->retained = retained;
   duplicate->reset = reset;
   duplicate->lineno = lineno;
   for (int dim : dimension) duplicate->dimension.push_back(dim);
@@ -206,7 +207,7 @@ bool Node::anyNextActive() {
   return nextActiveId.size() != 0;
 }
 bool Node::needActivate() {
-  return nextNeedActivate.size() != 0;
+  return nextNeedActivate.size() != 0 || isAsyncReset();
 }
 
 void Node::updateActivate() {

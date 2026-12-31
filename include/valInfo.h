@@ -47,12 +47,13 @@ public:
   }
   void setConsStr() {
     if (mpz_sgn(consVal) >= 0) {
-      valStr = mpz_get_str(NULL, 16, consVal);
+      valStr = mpzToString(consVal, 16);
     } else {
       mpz_t sintVal;
       mpz_init(sintVal);
       u_asUInt(sintVal, consVal, widthBits(width));
-      valStr = mpz_get_str(NULL, 16, sintVal);
+      valStr = mpzToString(sintVal, 16);
+      mpz_clear(sintVal);
     }
     consLength = valStr.length();
     if (valStr.length() <= 16) valStr = (sign ? Cast(width, sign) : "") + "0x" + valStr;

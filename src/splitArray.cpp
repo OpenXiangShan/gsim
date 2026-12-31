@@ -404,6 +404,29 @@ void graph::splitArrayNode(Node* node) {
     arrayMember.push_back(node->arrayMemberNode(i));
   }
   splitArrayMap[node] = arrayMember;
+  if (node->type == NODE_EXT_IN && node->parent) {
+    Node* extNode = node->parent;
+    auto& ports = extNode->member;
+    auto it = std::find(ports.begin(), ports.end(), node);
+    Assert(it != ports.end(), "extmodule input %s missing from parent %s",
+           node->name.c_str(), extNode->name.c_str());
+    for (Node* member : arrayMember) member->parent = extNode;
+    ports.insert(ports.erase(it), arrayMember.begin(), arrayMember.end());
+    for (ExpTree* tree : extNode->assignTree) {
+      ENode* root = tree->getRoot();
+      if (!root || root->opType != OP_EXT_FUNC) continue;
+      std::vector<ENode*> newChildren;
+      newChildren.reserve(root->child.size() + arrayMember.size());
+      for (ENode* child : root->child) {
+        if (child && child->getNode() == node) {
+          for (Node* member : arrayMember) newChildren.push_back(new ENode(member));
+        } else {
+          newChildren.push_back(child);
+        }
+      }
+      root->child.swap(newChildren);
+    }
+  }
   /* distribute arrayVal */
   for (ExpTree* tree : node->assignTree) distributeTree(node, tree, arrayMember);
   if (node->resetTree) {
@@ -548,14 +571,10 @@ Node* Node::arrayMemberNode(int idx) {
     changeName(memberName, newName);
   }
 
-  Node* member = new Node(type);
-  member->name = memberName;
+  Node* member = dup(type, memberName);
   member->clock = clock;
-  member->reset = reset;
-  member->setType(width, sign);
+  member->dimension.erase(member->dimension.begin(), member->dimension.begin() + i);
   member->constructSuperNode();
-  member->lineno = lineno;
-  for ( ; i < dimension.size(); i ++) member->dimension.push_back(dimension[i]);
 
   return member;
 }

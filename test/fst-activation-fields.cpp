@@ -67,6 +67,10 @@ int main() {
   bool failed = false;
   while (auto* entry = fstReaderIterateHier(reader)) {
     if (entry->htyp != FST_HT_VAR) continue;
+    if (std::strcmp(entry->u.var.name, "eliminated_alias") == 0) {
+      std::fprintf(stderr, "unexpected L3 FST signal 'eliminated_alias'\n");
+      failed = true;
+    }
     for (size_t i = 0; i < names.size(); ++i) {
       if (std::strcmp(entry->u.var.name, names[i]) != 0) continue;
       if (handles[i] || entry->u.var.length != 64) {

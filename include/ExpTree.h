@@ -28,6 +28,7 @@ enum OPType {
   OP_AND,
   OP_OR,
   OP_XOR,
+/* Concatenate two or more operands, most significant first. */
   OP_CAT,
 /* 1expr */
   OP_ASUINT,
@@ -179,6 +180,7 @@ private:
   valInfo* consAssert();
   valInfo* consExit();
   /* used in usedBits */
+  std::vector<int> catChildBits(int bits) const;
   size_t checkChildIdx(size_t idx) {
     Assert(getChildNum() > idx, "idx %ld is out of bound [0, %ld)", idx, getChildNum());
     return idx;

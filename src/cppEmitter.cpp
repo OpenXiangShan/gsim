@@ -27,7 +27,6 @@
 FILE* sigFile = nullptr;
 #endif
 
-#define RESET_NAME(node) (node->name + "$RESET")
 #define emitFuncDecl(indent, ...) __emitSrc(indent, true, true, NULL, __VA_ARGS__)
 #define emitBodyLock(indent, ...) __emitSrc(indent, false, false, NULL, __VA_ARGS__)
 
@@ -43,8 +42,8 @@ static std::map<int, SuperNode*> cppId2Super;
 static std::set<int> alwaysActive;
 
 static std::map<Node*, std::pair<int, int>> super2ResetId;  // uint & async reset
+static std::map<int, size_t> resetChunkNum;
 static std::vector<Node*> fstWaveNodes;
-static std::set<Node*> fstWaveNodeSet;
 // Word offsets in the model's contiguous packed cache; word 0 is gsim_cycle.
 static std::vector<size_t> fstOldValueOffsets;
 
@@ -198,7 +197,9 @@ std::string strReplace(std::string s, std::string oldStr, std::string newStr) {
 }
 
 static bool isTopField(Node* node) {
-  if (node->type == NODE_SPECIAL || node->type == NODE_REG_RESET || node->status != VALID_NODE) return false;
+  if (node->width < 0 || node->status != VALID_NODE) return false;
+  if (node->type == NODE_SPECIAL) return false;
+  if (node->type == NODE_REG_RESET) return false;
   if (node->type == NODE_REG_DST && !node->regSplit) return false;
   if (node->type == NODE_WRITER) return false;
   return !node->isLocal();
@@ -259,6 +260,7 @@ static std::vector<std::string> splitBySeparators(const std::string& name) {
 
 FILE* graph::genHeaderStart() {
   FILE* header = std::fopen((globalConfig.OutputDir + "/" + name + ".h").c_str(), "w");
+  Assert(header, "cannot open generated header in %s", globalConfig.OutputDir.c_str());
 
   fprintf(header, "#ifndef %s_H\n#define %s_H\n", name.c_str(), name.c_str());
   /* include all libs */
@@ -330,8 +332,8 @@ void graph::genInterfaceInput(Node* input) {
   /* set by string */
   emitFuncDecl(0, "void S%s::set_%s(%s val", name.c_str(), input->name.c_str(), widthUType(input->width).c_str());
   for (const auto &d : input->dimension)
-    emitFuncDecl(0, "[%d]", upperPower2(d));
-  emitFuncDecl(0, ") {\n");
+    emitBodyLock(0, "[%d]", upperPower2(d));
+  emitBodyLock(0, ") {\n");
   if (input->dimension.size()) {
     emitBodyLock(1, "memcpy(%s, val, sizeof(%s));\n", input->name.c_str(), input->name.c_str());
     /* update nodes in the same superNode */
@@ -377,17 +379,17 @@ void graph::genInterfaceOutput(Node* output) {
   emitFuncDecl(0, "%s ", widthUType(output->width).c_str());
   switch (output->dimension.size()) {
     case 1:
-      emitFuncDecl(0, "*");
+      emitBodyLock(0, "*");
     case 0:
-      emitFuncDecl(0, "S%s::get_%s() {\n", name.c_str(), output->name.c_str());
+      emitBodyLock(0, "S%s::get_%s() {\n", name.c_str(), output->name.c_str());
       break;
     default:
-      emitFuncDecl(0, "(*S%s::get_%s())", name.c_str(), output->name.c_str());
+      emitBodyLock(0, "(*S%s::get_%s())", name.c_str(), output->name.c_str());
       for (int i = 1; i < output->dimension.size(); ++i)
-        emitFuncDecl(0, "[%d]", upperPower2(output->dimension[i]));
-      emitFuncDecl(0, " {\n");
+        emitBodyLock(0, "[%d]", upperPower2(output->dimension[i]));
+      emitBodyLock(0, " {\n");
   }
-  emitFuncDecl(0, "  return %s;\n"
+  emitBodyLock(0, "  return %s;\n"
                "}\n",
                output->status == CONSTANT_NODE ? output->computeInfo->valStr.c_str() : output->name.c_str());
 }
@@ -493,7 +495,7 @@ void graph::genNodeDef(FILE* fp, Node* node) {
   for (int dim : node->dimension) fprintf(fp, "[%d]", upperPower2(dim));
   fprintf(fp, "; // width = %d, lineno = %d\n", node->width, node->lineno);
   int w = node->width;
-  bool needInitMask = (node->type != NODE_MEMORY && node->type != NODE_WRITER) &&
+  bool needInitMask = (node->width > 0 && node->type != NODE_MEMORY && node->type != NODE_WRITER) &&
     (((w < 64) && (w != 8 && w != 16 && w != 32 && w != 64)) || ((w > 64) && (w % 32 != 0)));
   if (needInitMask) {
     if (node->dimension.empty()) {
@@ -508,15 +510,6 @@ void graph::genNodeDef(FILE* fp, Node* node) {
       for (int i = 0; i < dims; i ++) { emitBodyLock(0, "[i%d]", i); }
       emitBodyLock(0, "&= %s;\n", bitMask(w).c_str());
       for (int i = 0; i < dims; i ++) { emitBodyLock(-- indent, "}\n"); }
-    }
-  }
-
-  /* save reset registers */
-  if (node->isReset() && node->type == NODE_REG_SRC) {
-    Assert(!node->isArray() && node->width <= BASIC_WIDTH, "%s is treated as reset (isArray: %d width: %d)", node->name.c_str(), node->isArray(), node->width);
-    fprintf(fp, "%s %s;\n", widthUType(node->width).c_str(), RESET_NAME(node).c_str());
-    if (needInitMask) {
-      emitBodyLock(1, "%s = %s & %s;\n", RESET_NAME(node).c_str(), RESET_NAME(node).c_str(), bitMask(w).c_str());
     }
   }
 }
@@ -542,7 +535,6 @@ void graph::activateNext(Node* node, std::set<int>& nextNodeId, std::string oldN
     }
   }
   if (inStep) {
-    if (node->isReset() && node->type == NODE_REG_SRC) emitBodyLock(indent, "%s = %s;\n", RESET_NAME(node).c_str(), newName(node).c_str());
     emitBodyLock(indent, "%s = %s;\n", node->name.c_str(), newName(node).c_str());
   }
   if (node->isAsyncReset()) {
@@ -790,14 +782,83 @@ int graph::genActivate() {
 }
 
 void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
-  emitBodyLock(indent ++, "void S%s::subReset%d(){ // %s reset\n", name.c_str(), resetFuncNum, isUIntReset ? "uint" : "async");
-  if (super2ResetId.find(super->resetNode) != super2ResetId.end()) {
+  const int resetId = resetFuncNum;
+  if (super2ResetId.find(super->resetNode) == super2ResetId.end()) {
     super2ResetId[super->resetNode] = std::make_pair(-1, -1);
   }
-  if (isUIntReset) super2ResetId[super->resetNode].first = resetFuncNum;
-  else super2ResetId[super->resetNode].second = resetFuncNum;
+  if (isUIntReset) super2ResetId[super->resetNode].first = resetId;
+  else super2ResetId[super->resetNode].second = resetId;
   resetFuncNum ++;
-  std::string resetName = super->resetNode->type == NODE_REG_SRC ? RESET_NAME(super->resetNode).c_str() : super->resetNode->name.c_str();
+  const std::string& resetName = super->resetNode->name;
+
+  /*
+   * A reset body can contain tens of thousands of independent assignments.
+   * Keep control-flow blocks intact, but move large bodies into complete
+   * helper functions so the source-file size limit can be enforced between
+   * functions and the compiler does not optimize one enormous function.
+   */
+  std::vector<std::vector<InstInfo>> resetChunks;
+  std::string outerGuard;
+  std::vector<InstInfo> filteredInsts;
+  filteredInsts.reserve(super->insts.size());
+  /* Assignment markers are metadata used by normal evaluation emission;
+   * reset emission has always ignored them, so filter them before measuring
+   * reset size or checking whether a single guard wraps the whole body. */
+  for (const InstInfo& inst : super->insts) {
+    if (inst.infoType != SUPER_INFO_ASSIGN_BEG && inst.infoType != SUPER_INFO_ASSIGN_END) {
+      filteredInsts.push_back(inst);
+    }
+  }
+  if (filteredInsts.size() > RESET_PER_FUNC) {
+    /* StmtTree normally emits the reset condition as one outer block.  Strip
+     * that block before chunking so its independent statements become split
+     * points while the condition remains verbatim in subResetN(). */
+    bool hasOuterGuard = false;
+    if (filteredInsts.size() >= 2 &&
+        filteredInsts.front().infoType == SUPER_INFO_IF &&
+        filteredInsts.back().infoType == SUPER_INFO_DEDENT) {
+      // The first guard must enclose the entire stream, with no outer ELSE.
+      // Sibling reset guards can also start with IF and end with DEDENT.
+      int depth = 0;
+      for (size_t i = 0; i < filteredInsts.size(); i ++) {
+        SuperInfo type = filteredInsts[i].infoType;
+        if (type == SUPER_INFO_IF) depth ++;
+        else if (type == SUPER_INFO_ELSE && depth == 1) break;
+        else if (type == SUPER_INFO_DEDENT && -- depth == 0) {
+          hasOuterGuard = i + 1 == filteredInsts.size();
+          break;
+        }
+      }
+    }
+    const size_t startIdx = hasOuterGuard ? 1 : 0;
+    const size_t endIdx = hasOuterGuard ? filteredInsts.size() - 1 : filteredInsts.size();
+    if (endIdx - startIdx > RESET_PER_FUNC) {
+      if (hasOuterGuard) outerGuard = filteredInsts.front().inst;
+      std::vector<InstInfo> chunk;
+      int blockDepth = 0;
+      for (size_t i = startIdx; i < endIdx; i ++) {
+        const InstInfo& inst = filteredInsts[i];
+        chunk.push_back(inst);
+        if (inst.infoType == SUPER_INFO_IF) {
+          blockDepth ++;
+        } else if (inst.infoType == SUPER_INFO_DEDENT) {
+          Assert(blockDepth > 0, "invalid reset statement nesting in reset %d", resetId);
+          blockDepth --;
+        }
+        if (blockDepth == 0 && chunk.size() >= RESET_PER_FUNC) {
+          resetChunks.push_back(std::move(chunk));
+          chunk.clear();
+        }
+      }
+      Assert(blockDepth == 0, "unterminated reset statement block in reset %d", resetId);
+      if (!chunk.empty()) resetChunks.push_back(std::move(chunk));
+    }
+  }
+  resetChunkNum[resetId] = resetChunks.size();
+
+  /* A reset definition starts at a function boundary, so it may start a new
+   * generated source file after the previous complete function. */
+  emitFuncDecl(indent ++, "void S%s::subReset%d(){ // %s reset\n", name.c_str(), resetId, isUIntReset ? "uint" : "async");
   emitBodyLock(indent ++, "if(unlikely(%s)) {\n", resetName.c_str());
   std::set<int> allNext;
   for (size_t i = 0; i < super->member.size(); i ++) {
@@ -805,6 +866,15 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     if (node->type == NODE_REG_RESET) node = node->getResetSrc();
     for (Node* next : node->next) {
       if (next->super->cppId >= 0) allNext.insert(next->super->cppId);
+    }
+    if (node->type == NODE_REG_SRC) {
+      if (node->isReset() && node->super && node->super->cppId >= 0) {
+        allNext.insert(node->super->cppId);
+      }
+      if (node->getDst() && node->getDst()->status == VALID_NODE &&
+          node->getDst()->super && node->getDst()->super->cppId >= 0) {
+        allNext.insert(node->getDst()->super->cppId);
+      }
     }
   }
 
@@ -817,23 +887,45 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     }
   }
   emitBodyLock(-- indent, "}\n");
-  for (InstInfo inst : super->insts) {
-    switch (inst.infoType) {
-      case SUPER_INFO_IF:
-        emitBodyLock(indent ++, "%s\n", inst.inst.c_str());
-        break;
-      case SUPER_INFO_DEDENT:
-        emitBodyLock(--indent, "%s\n", inst.inst.c_str());
-        break;
-      case SUPER_INFO_ELSE:
-      case SUPER_INFO_STR:
-        emitBodyLock(indent, "%s\n", inst.inst.c_str());
-        break;
-      default:
-        break;
+
+  auto emitResetInsts = [&](const std::vector<InstInfo>& insts, int bodyIndent) {
+    int currentIndent = bodyIndent;
+    for (const InstInfo& inst : insts) {
+      switch (inst.infoType) {
+        case SUPER_INFO_IF:
+          emitBodyLock(currentIndent ++, "%s\n", inst.inst.c_str());
+          break;
+        case SUPER_INFO_DEDENT:
+          emitBodyLock(--currentIndent, "%s\n", inst.inst.c_str());
+          break;
+        case SUPER_INFO_ELSE:
+        case SUPER_INFO_STR:
+          emitBodyLock(currentIndent, "%s\n", inst.inst.c_str());
+          break;
+        default:
+          break;
+      }
     }
+    Assert(currentIndent == bodyIndent, "unbalanced reset chunk %d", resetId);
+  };
+
+  if (resetChunks.empty()) {
+    emitResetInsts(super->insts, indent);
+  } else {
+    if (!outerGuard.empty()) emitBodyLock(indent ++, "%s\n", outerGuard.c_str());
+    for (size_t chunk = 0; chunk < resetChunks.size(); chunk ++) {
+      emitBodyLock(indent, "subReset%dChunk%zu();\n", resetId, chunk);
+    }
+    if (!outerGuard.empty()) emitBodyLock(--indent, "}\n");
   }
   emitBodyLock(-- indent, "}\n");
+
+  for (size_t chunk = 0; chunk < resetChunks.size(); chunk ++) {
+    emitFuncDecl(0, "__attribute__((noinline)) __attribute__((optnone)) void S%s::subReset%dChunk%zu(){\n",
+                 name.c_str(), resetId, chunk);
+    emitResetInsts(resetChunks[chunk], 1);
+    emitBodyLock(0, "}\n");
+  }
 }
 
 void graph::genResetActivation(SuperNode* super, bool isUIntReset, int indent, int resetId) {
@@ -853,8 +945,15 @@ void graph::genResetAll() {
 
   emitFuncDecl(0, "void S%s::resetAll(){\n", name.c_str());
   for (size_t i = 0; i < resetSuper.size(); i ++) {
-    if (resetSuper[i]->superType == SUPER_ASYNC_RESET) continue;
-    genResetActivation(resetSuper[i], true, 1, i);
+    if (resetSuper[i]->superType == SUPER_ASYNC_RESET &&
+        resetSuper[i]->resetNode->type == NODE_INP) {
+      genResetActivation(resetSuper[i], false, 1, i);
+    }
+  }
+  for (size_t i = 0; i < resetSuper.size(); i ++) {
+    if (resetSuper[i]->superType == SUPER_UINT_RESET) {
+      genResetActivation(resetSuper[i], true, 1, i);
+    }
   }
   emitBodyLock(0, "}\n");
 }
@@ -862,13 +961,6 @@ void graph::genResetAll() {
 void graph::genStep(int subStepIdxMax) {
   emitFuncDecl(0, "void S%s::step() {\n", name.c_str());
   emitBodyLock(1, "resetAll();\n");
-  for (SuperNode* super : sortedSuper) {
-    for (Node* member : super->member) {
-      if (member->isReset() && member->type == NODE_REG_SRC) {
-        emitBodyLock(1, "%s = %s;\n", RESET_NAME(member).c_str(), member->name.c_str());
-      }
-    }
-  }
   for (int i = 0; i <= subStepIdxMax; i ++) {
     emitBodyLock(1, "subStep%d();\n", i);
   }
@@ -1084,6 +1176,9 @@ void graph::emitPrintf() {
 
 void graph::cppEmitter() {
   definedNode.clear();
+  resetFuncNum = 0;
+  resetChunkNum.clear();
+  super2ResetId.clear();
   for (SuperNode* super : sortedSuper) {
     if (!super->instsEmpty() || super->superType == SUPER_EXTMOD || super->superType == SUPER_ASYNC_RESET) {
       super->cppId = superId ++;
@@ -1110,43 +1205,23 @@ void graph::cppEmitter() {
     }
   }
 
+  std::vector<std::vector<InstInfo>> fstWaveInsts;
+  std::map<Node*, std::string> fstWaveAccess;
   fstWaveNodes.clear();
-  fstWaveNodeSet.clear();
   fstOldValueOffsets.clear();
   if (globalConfig.TraceFst) {
-    const size_t fstWaveWidthLimit = globalConfig.FstMaxArrayWidth;
-    const size_t fstWaveLimit = globalConfig.FstMaxArrayElems;
-    auto collectWaveNode = [&](Node* n) {
-      if (!isTopField(n)) return;
-      if (globalConfig.TraceFstNoNext) {
-        const std::string& nm = n->name;
-        if (nm.size() >= 5 && nm.rfind("$NEXT") == nm.size() - 5) return;
-      }
-      auto dims = nodeArrayDims(n);
-      size_t limit = fstWaveLimit;
-      if (fstWaveWidthLimit != 0 && n->width != 0) {
-        size_t widthLimit = fstWaveWidthLimit / n->width;
-        if (widthLimit == 0)
-          return;
-        limit = limit == 0 ? widthLimit : std::min(limit, widthLimit);
-      }
-      if (!dims.empty() && limit != 0) {
-        size_t total = 1;
-        for (int dim : dims) {
-          if (dim <= 0) continue;
-          if (total > limit / static_cast<size_t>(dim)) {
-            total = limit + 1;
-            break;
-          }
-          total *= static_cast<size_t>(dim);
-        }
-        if (total > limit) {
-          fprintf(stderr, "[gsim] skip waveform for %s: %zu elements exceed limit %zu\n",
-                  n->name.c_str(), total, limit);
-          return;
-        }
-      }
-      fstWaveNodeSet.insert(n);
+    std::set<std::string> waveNames;
+    std::vector<ExpTree*> retainedTrees;
+    retainedTrees.reserve(waveNodes.size());
+    for (auto& [signal, tree] : waveNodes) {
+      waveNames.insert(signal->name);
+      retainedTrees.push_back(tree);
+    }
+    std::set<Node*> runtimeFields;
+    auto collectWaveNode = [&](Node* node) {
+      if (!isTopField(node)) return;
+      if (!retainedTrees.empty()) runtimeFields.insert(node);
+      if (waveNames.insert(node->name).second) addWaveNode(node);
     };
     for (SuperNode* super : sortedSuper) {
       if (super->superType == SUPER_VALID || super->superType == SUPER_ASYNC_RESET) {
@@ -1157,7 +1232,8 @@ void graph::cppEmitter() {
       }
     }
     for (Node* mem : memory) collectWaveNode(mem);
-    fstWaveNodes.assign(fstWaveNodeSet.begin(), fstWaveNodeSet.end());
+    prepareWaveNodes(retainedTrees, runtimeFields);
+    for (auto& [signal, tree] : waveNodes) fstWaveNodes.push_back(signal);
     std::sort(fstWaveNodes.begin(), fstWaveNodes.end(), [](Node* a, Node* b) {
       return a->name < b->name;
     });
@@ -1173,6 +1249,15 @@ void graph::cppEmitter() {
              "FST cache size overflow for %s", node->name.c_str());
       fstOldValueOffsets.push_back(fstOldValueOffsets.back() + words);
     }
+  }
+
+  // Compile recovery trees before the header: wide expressions may add CONCAT macros.
+  fstWaveInsts.resize(fstWaveChunkCount());
+  for (size_t chunk = 0; chunk < fstWaveChunkCount(); chunk ++) {
+    const size_t begin = chunk * FST_NODES_PER_FUNC;
+    const size_t end = std::min(begin + FST_NODES_PER_FUNC, fstWaveNodes.size());
+    std::vector<Node*> signals(fstWaveNodes.begin() + begin, fstWaveNodes.begin() + end);
+    waveValueInstructions(signals, fstWaveInsts[chunk], fstWaveAccess);
   }
 
   activeFlagNum = (superId + ACTIVE_WIDTH - 1) / ACTIVE_WIDTH;
@@ -1326,11 +1411,8 @@ void graph::cppEmitter() {
   for (Node* mem : memory) genNodeDef(header, mem);
   fprintf(header, "uint32_t _var_end;\n");
 
-  emitBodyLock(0, "// initialize registers with reset value 0 to overwrite the rand() results\n" );
-  emitBodyLock(1, "memset(&_var_start, 0, &_var_end - &_var_start);\n");
-
   emitBodyLock(0, "#else\n" // RANDOMIZE_INIT
-               "  memset(&_var_start, 0, &_var_end - &_var_start);\n"
+               "  memset(&_var_start, 0, (char*)&_var_end - (char*)&_var_start);\n"
                "#endif\n");
 
   if (globalConfig.TraceFst) {
@@ -1437,21 +1519,24 @@ void graph::cppEmitter() {
       emitFuncDecl(0, "__attribute__((optnone, noinline)) void S%s::emitSignalValuesChunk%zu() {\n", name.c_str(), chunk);
       const size_t begin = chunk * FST_NODES_PER_FUNC;
       const size_t end = std::min(begin + FST_NODES_PER_FUNC, fstWaveNodes.size());
+      int waveIndent = 1;
+      for (const InstInfo& inst : fstWaveInsts[chunk]) waveIndent = translateInst(inst, waveIndent, "");
       for (size_t nodeIdx = begin; nodeIdx < end; nodeIdx ++) {
         Node* node = fstWaveNodes[nodeIdx];
         std::vector<int> dims = nodeArrayDims(node);
+        const bool uniformMemory = node->type == NODE_MEMORY && !waveNodes.at(node)->getRoot()->getNode();
         if (dims.empty()) {
-          emitBodyLock(1, "updateFstSignal(fstHandle_%s, &%s, %d, %zu);\n", node->name.c_str(), node->name.c_str(), node->width,
-                       fstOldValueOffsets[nodeIdx]);
+          emitBodyLock(1, "updateFstSignal(fstHandle_%s, &%s, %d, %zu);\n", node->name.c_str(),
+                       fstWaveAccess.at(node).c_str(), node->width, fstOldValueOffsets[nodeIdx]);
         } else {
           int indent = 1;
+          std::string accessStr = fstWaveAccess.at(node);
           for (size_t i = 0; i < dims.size(); i ++) {
             emitBodyLock(indent ++, "for (int i%zu = 0; i%zu < %d; i%zu ++) {\n", i, i, dims[i], i);
           }
-          std::string accessStr = node->name;
           emitBodyLock(indent, "size_t handle_idx = 0;\n");
           for (size_t i = 0; i < dims.size(); i ++) {
-            accessStr += format("[i%zu]", i);
+            if (!uniformMemory) accessStr += format("[i%zu]", i);
             emitBodyLock(indent, "handle_idx = handle_idx * %d + i%zu;\n", dims[i], i);
           }
           emitBodyLock(indent, "updateFstSignal(fstHandle_%s[handle_idx], &%s, %d, %zu + handle_idx * %zu);\n",
@@ -1496,6 +1581,12 @@ void graph::cppEmitter() {
   genResetAll();
   for (int i = 0; i < resetFuncNum; i ++) {
     fprintf(header, "void subReset%d();\n", i);
+    auto chunks = resetChunkNum.find(i);
+    if (chunks != resetChunkNum.end()) {
+      for (size_t chunk = 0; chunk < chunks->second; chunk ++) {
+        fprintf(header, "void subReset%dChunk%zu();\n", i, chunk);
+      }
+    }
   }
 
   /* main evaluation loop (step) */

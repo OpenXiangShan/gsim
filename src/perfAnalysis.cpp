@@ -89,8 +89,12 @@ size_t countOpsInTree(ExpTree* tree) {
           convertOp ++;
           break;
         case OP_PAD: case OP_SHL: case OP_SHR: case OP_HEAD:
-        case OP_TAIL: case OP_BITS: case OP_BITS_NOSHIFT: case OP_CAT:
+        case OP_TAIL: case OP_BITS: case OP_BITS_NOSHIFT:
           if (top->getChild(0)->width > 128 || top->width > 128) bit128 ++;
+          bitOp ++;
+          break;
+        case OP_CAT:
+          if (top->width > 128) bit128 ++;
           bitOp ++;
           break;
         case OP_MUX: case OP_WHEN:

@@ -13,6 +13,15 @@
 /* all nodes that may affect their previous ndoes*/
 static std::vector<Node*> checkNodes;
 
+std::vector<int> ENode::catChildBits(int bits) const {
+  std::vector<int> childBits(child.size());
+  for (int i = (int)child.size() - 1; i >= 0 && bits > 0; --i) {
+    childBits[i] = MIN(child[i]->width, bits);
+    bits -= childBits[i];
+  }
+  return childBits;
+}
+
 void ENode::passWidthToChild() {
   std::vector<int>childBits;
   if (nodePtr) {
@@ -48,8 +57,7 @@ void ENode::passWidthToChild() {
       childBits.push_back(Child(1, width));
       break;
     case OP_CAT:
-      childBits.push_back(MAX(usedBit - Child(1, width), 0));
-      childBits.push_back(MIN(Child(1, width), usedBit));      
+      childBits = catChildBits(usedBit);
       break;
     case OP_CVT:
       childBits.push_back(usedBit);
@@ -154,7 +162,7 @@ void graph::usedBits() {
   for (Node* out : output) checkNodes.push_back(out);
   for (Node* mem : memory) { // all memory input
     for (Node* port : mem->member) {
-      if (port->type == NODE_READER) checkNodes.push_back(port);
+      if (port->type == NODE_READER || port->type == NODE_READWRITER) checkNodes.push_back(port);
     }
   }
   // EXT/EXT_IN/EXT_OUT are externally visible interfaces and must retain full width
@@ -166,6 +174,15 @@ void graph::usedBits() {
     }
   }
 
+  // Only irreducible inputs/state need their observable bits at runtime.
+  for (Node* state : waveStateRoots) {
+    checkNodes.push_back(state);
+    if (state->type == NODE_MEMORY) {
+      for (Node* port : state->member) {
+        if (port->type == NODE_WRITER || port->type == NODE_READWRITER) checkNodes.push_back(port);
+      }
+    }
+  }
   for (Node* node: checkNodes) {
     node->usedBit = node->width;
   }
@@ -177,7 +194,7 @@ void graph::usedBits() {
     top->passWidthToPrev();
     if (checkNodes.empty()) {
       for (Node* mem : memory) {
-        int usedBit = 0;
+        int usedBit = waveStateRoots.count(mem) ? mem->width : 0;
         for (Node* port : mem->member) {
           if (port->type == NODE_READER || port->type == NODE_READWRITER) {
             usedBit = MAX(port->usedBit, usedBit);
@@ -197,6 +214,10 @@ void graph::usedBits() {
   }
 
 /* NOTE: reset cond & reset val tree*/
+  // Preserve full-width expressions before narrowing any node or its children.
+  for (Node* node : visitedNodes) {
+    if (node->usedBit < node->width) recordWaveExpression(node);
+  }
   int updateNum = 0;
   for (Node* node : visitedNodes) {
     updateNum += node->usedBit != node->width;
@@ -209,6 +230,7 @@ void graph::usedBits() {
   for (SuperNode* super : sortedSuper) {
     for (Node* node : super->member) node->updateTreeWithNewWIdth();
   }
+  updateWaveNodes();
   printf("[usedBits] update %d nodes, total %ld nodes\n", updateNum, countNodes());
 }
 

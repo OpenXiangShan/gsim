@@ -100,6 +100,7 @@ enum PNodeType{
   P_REF_IDX_INT,
   P_REF_IDX_EXPR,
   P_2EXPR,
+  P_CAT,
   P_1EXPR,
   P_1EXPR1INT,
   P_1EXPR2INT,

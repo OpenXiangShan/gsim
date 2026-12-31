@@ -158,8 +158,8 @@ primop_1expr2int: E1I2OP expr ',' INT[hi] ',' INT[lo] ')' { $$ = newPNode(P_1EXP
 exprs:                      { $$ = newPNode(P_EXPRS, synlineno());}
     | exprs[list] ',' expr  { $$ = $list; $$->appendChild($expr); }
     ;
-cat_args: expr[lhs] ',' expr[rhs] { $$ = newPNode(P_2EXPR, synlineno(), "cat", {$lhs, $rhs}); }
-    | cat_args[lhs] ',' expr      { $$ = newPNode(P_2EXPR, synlineno(), "cat", {$lhs, $expr}); }
+cat_args: expr[lhs] ',' expr[rhs] { $$ = newPNode(P_CAT, synlineno(), "cat", {$lhs, $rhs}); }
+    | cat_args[list] ',' expr     { $$ = $list; $list->appendChild($expr); }
     ;
 expr: IntType width '(' ')'     { $$ = newPNode(P_EXPR_INT_NOINIT, synlineno(), $IntType); $$->setWidth($width); $$->setSign($IntType[0] == 'S');}
     | IntType width '(' INT ')' { $$ = newPNode(P_EXPR_INT_INIT, synlineno(), $IntType); $$->setWidth($width); $$->setSign($IntType[0] == 'S'); $$->appendExtraInfo($INT);}

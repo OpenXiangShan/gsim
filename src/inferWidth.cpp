@@ -37,10 +37,13 @@ void ENode::inferWidth() {
         Assert(getChildNum() == 2 && s0 == s1, "invalid child");
         setWidth(w0 + w1, s0);
         break;
-      case OP_CAT:
-        Assert(getChildNum() == 2 && s0 == s1, "invalid child");
-        setWidth(w0 + w1, false);
+      case OP_CAT: {
+        Assert(getChildNum() >= 2, "invalid child");
+        int totalWidth = 0;
+        for (ENode* c : child) totalWidth += c->width;
+        setWidth(totalWidth, false);
         break;
+      }
       case OP_DIV:
         Assert(getChildNum() == 2 && s0 == s1, "invalid child");
         setWidth(w0 + s0, s0);
