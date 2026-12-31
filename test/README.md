@@ -26,6 +26,11 @@
   including comparisons and signed extension from narrowed ports.
 - cat-eq-constant.fir: Checks constant slicing in the
   `cat(lhs, rhs) == constant` optimization.
+- variadic-cat.fir checks nested and variadic concatenations, signed bits,
+  constant runs, truncation, and slices spanning multiple operands. It checks
+  four-field equality and shifted ORs over every 16-bit input combination.
+- fst-wide-cat.fir reconstructs a 32,896-bit bus from 514 split segments at
+  `--node-optimization-level=1` and checks every bit in two FST samples.
 - repro-usefulreset.fir: Minimized FIR reproducer for GSIM issue #106, used to guard against ConstantAnalysis hangs and OOM regressions.
 - signed-node-shr.fir: Checks constant propagation of a signed right shift
   whose operand is a node reference.
