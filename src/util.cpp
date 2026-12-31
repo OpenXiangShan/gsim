@@ -48,6 +48,14 @@ std::pair<int, std::string> firStrBase(std::string s) {
   return std::make_pair(base, ret);
 }
 
+std::string mpzToString(const mpz_t value, int base) {
+  // Allow space for the sign and terminator, and write directly into the string.
+  std::string digits(mpz_sizeinbase(value, base) + 2, '\0');
+  mpz_get_str(digits.data(), base, value);
+  digits.resize(std::strlen(digits.data()));
+  return digits;
+}
+
 std::string to_hex_string(BASIC_TYPE x) {
   if (x == 0) { return "0"; }
 

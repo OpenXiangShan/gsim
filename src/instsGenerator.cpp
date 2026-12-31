@@ -53,8 +53,7 @@ std::string legalCppCons(std::string str) {
 }
 
 static std::string getConsStr(mpz_t& val) {
-  std::string str = mpz_get_str(NULL, 16, val);
-  return legalCppCons(str);
+  return legalCppCons(mpzToString(val, 16));
 }
 bool allOnes(mpz_t& val, int width) {
   mpz_t tmp;
