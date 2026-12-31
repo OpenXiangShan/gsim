@@ -1659,6 +1659,10 @@ graph* AST2Graph(PNode* root) {
   }
   removeDummyDim(g);
 
+  /* Infer the type of all reset signals first: addReset() stores the kind of a register's own reset
+     in Node::reset, where a register that drives a reset still needs its type as a signal. */
+  for (Node* reg : g->regsrc) reg->resetCond->getRoot()->inferReset();
+
   for (Node* reg : g->regsrc) {
     /* set lvalue to regDst */
     for (ExpTree* tree : reg->assignTree) {

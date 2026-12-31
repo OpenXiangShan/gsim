@@ -789,6 +789,19 @@ int graph::genActivate() {
     return nextSubStepIdx - 1; // return the maxinum subStepIdx currently used
 }
 
+/* Rename a variable in a generated expression, leaving longer names that contain it alone. */
+static std::string renameVar(std::string expr, const std::string& from, const std::string& to) {
+  auto inName = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '$'; };
+  size_t pos = 0;
+  while ((pos = expr.find(from, pos)) != std::string::npos) {
+    size_t end = pos + from.size();
+    bool whole = (pos == 0 || !inName(expr[pos - 1])) && (end == expr.size() || !inName(expr[end]));
+    if (whole) expr.replace(pos, from.size(), to);
+    pos = whole ? pos + to.size() : end;
+  }
+  return expr;
+}
+
 void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
   emitBodyLock(indent ++, "void S%s::subReset%d(){ // %s reset\n", name.c_str(), resetFuncNum, isUIntReset ? "uint" : "async");
   if (super2ResetId.find(super->resetNode) != super2ResetId.end()) {
@@ -817,9 +830,12 @@ void graph::genResetDef(SuperNode* super, bool isUIntReset, int indent) {
     }
   }
   emitBodyLock(-- indent, "}\n");
+  /* A synchronous reset samples its register before the edge, so test the saved value. */
+  bool useSaved = isUIntReset && super->resetNode->type == NODE_REG_SRC;
   for (InstInfo inst : super->insts) {
     switch (inst.infoType) {
       case SUPER_INFO_IF:
+        if (useSaved) inst.inst = renameVar(inst.inst, super->resetNode->name, resetName);
         emitBodyLock(indent ++, "%s\n", inst.inst.c_str());
         break;
       case SUPER_INFO_DEDENT:
@@ -861,7 +877,7 @@ void graph::genResetAll() {
 
 void graph::genStep(int subStepIdxMax) {
   emitFuncDecl(0, "void S%s::step() {\n", name.c_str());
-  emitBodyLock(1, "resetAll();\n");
+  /* Save the registers that drive a reset first: resetAll() may overwrite them. */
   for (SuperNode* super : sortedSuper) {
     for (Node* member : super->member) {
       if (member->isReset() && member->type == NODE_REG_SRC) {
@@ -869,6 +885,7 @@ void graph::genStep(int subStepIdxMax) {
       }
     }
   }
+  emitBodyLock(1, "resetAll();\n");
   for (int i = 0; i <= subStepIdxMax; i ++) {
     emitBodyLock(1, "subStep%d();\n", i);
   }
