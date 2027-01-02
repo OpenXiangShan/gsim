@@ -33,6 +33,9 @@
   including truncated comparisons and full-width/shifted results.
 - signed-rem-overflow.fir: Checks signed remainder for MIN/-1 and ordinary
   positive/negative operands, including constant divisors and narrowed results.
+- signed-reductions.fir: Checks signed `andr`, `orr` and `xorr` over the declared
+  operand bits, from 1 to 256 bits, for constants, sums, array elements and an
+  array index, with unsigned controls.
 - signed-constant-slice.fir: Checks node splitting of shifts, bit selections,
   and padding applied to negative signed constants.
 - signed-runtime-slice.fir: Checks that a full-width signed bit selection becomes

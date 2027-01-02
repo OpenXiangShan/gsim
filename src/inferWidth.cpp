@@ -302,12 +302,24 @@ void graph::inferAllWidth() {
 
 void Node::updateHeadTail() {
   std::stack<ENode*> s;
-  for (ExpTree* tree : assignTree) s.push(tree->getRoot());
+  for (ExpTree* tree : assignTree) {
+    s.push(tree->getRoot());
+    s.push(tree->getlval()); // the index expressions of an array
+  }
   if (resetTree) s.push(resetTree->getRoot());
   while (!s.empty()) {
     ENode* top = s.top();
     s.pop();
     if (top->opType == OP_HEAD || top->opType == OP_TAIL) top->values[0] = top->getChild(0)->width - top->values[0];
+    /* reductions read the declared bits of a signed operand, without the sign extension of its C++ storage */
+    if ((top->opType == OP_ANDR || top->opType == OP_ORR || top->opType == OP_XORR) && top->getChild(0)->sign) {
+      ENode* bits = new ENode(OP_BITS);
+      bits->addVal(top->getChild(0)->width - 1);
+      bits->addVal(0);
+      bits->addChild(top->getChild(0));
+      bits->setWidth(top->getChild(0)->width, false);
+      top->setChild(0, bits);
+    }
     for (ENode* enode : top->child) {
       if (enode) s.push(enode);
     }
