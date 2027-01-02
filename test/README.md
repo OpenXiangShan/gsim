@@ -29,6 +29,9 @@
 - repro-usefulreset.fir: Minimized FIR reproducer for GSIM issue #106, used to guard against ConstantAnalysis hangs and OOM regressions.
 - signed-node-shr.fir: Checks constant propagation of a signed right shift
   whose operand is a node reference.
+- signed-shr-overshift.fir: Checks static signed shifts at and beyond the input
+  width for runtime, constant, nested, array and split operands, with unsigned
+  controls.
 - signed-sub-wrap.fir: Checks signed subtraction across overflow boundaries,
   including truncated comparisons and full-width/shifted results.
 - signed-rem-overflow.fir: Checks signed remainder for MIN/-1 and ordinary

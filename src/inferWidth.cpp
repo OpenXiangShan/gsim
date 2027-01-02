@@ -111,7 +111,7 @@ void ENode::inferWidth() {
         break;
       case OP_SHR:
         Assert(getChildNum() == 1 && values.size() == 1, "invalid child");
-        setWidth(MAX(w0-values[0], 0), s0);
+        setWidth(MAX(w0-values[0], s0 ? 1 : 0), s0);
         break;
       case OP_HEAD:
         Assert(getChildNum() == 1 && values.size() == 1, "invalid child");
@@ -302,7 +302,10 @@ void graph::inferAllWidth() {
 
 void Node::updateHeadTail() {
   std::stack<ENode*> s;
-  for (ExpTree* tree : assignTree) s.push(tree->getRoot());
+  for (ExpTree* tree : assignTree) {
+    s.push(tree->getRoot());
+    s.push(tree->getlval()); // the index expressions of an array
+  }
   if (resetTree) s.push(resetTree->getRoot());
   while (!s.empty()) {
     ENode* top = s.top();
@@ -311,5 +314,7 @@ void Node::updateHeadTail() {
     for (ENode* enode : top->child) {
       if (enode) s.push(enode);
     }
+    /* shifting further gives the same result: the sign bit of a signed operand, no bits of an unsigned one */
+    if (top->opType == OP_SHR) top->values[0] = MIN(top->values[0], MAX(top->getChild(0)->width - top->sign, 0));
   }
 }
